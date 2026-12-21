@@ -1,2 +1,0 @@
-# AyushInvite
-Ayush wedding invide
