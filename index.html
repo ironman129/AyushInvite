@@ -1,0 +1,3651 @@
+<!DOCTYPE html>
+<html lang="en"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Ayush weds Saloni (Jini) — Wedding Invitation</title>
+  <meta name="description" content="Shubh Vivah Invitation — Ayush &amp; Saloni (Jini), 29 January 2027 at Rajmahal Resort, Ujjain.">
+  <meta name="theme-color" content="#6e1f2f">
+  <!-- Google Fonts: Playfair Display, Montserrat & Amita (Devanagari calligraphy) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Amita:wght@400;700&amp;family=Montserrat:wght@300;400;500;600;700&amp;family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500;1,600&amp;display=swap" rel="stylesheet">
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            ivory: '#fbf7f2',
+            blush: '#f6e7e6',
+            blushDeep: '#ecd3d1',
+            wine: '#6e1f2f',
+            wineDark: '#4a121e',
+            wineLight: '#8c2b3e',
+            gold: '#d4af37',
+            goldLight: '#f1dc97',
+            goldDark: '#a67c22',
+            ink: '#3a2226'
+          },
+          fontFamily: {
+            serif: ['"Playfair Display"', 'Georgia', 'serif'],
+            sans: ['Montserrat', 'system-ui', 'sans-serif'],
+            hindi: ['Amita', '"Noto Serif Devanagari"', 'serif']
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Tone.js for gentle fallback wedding instrumental if local MP3 is unavailable -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.min.js" crossorigin="anonymous"></script>
+  <!-- JSZip for one-click Vercel deployment ZIP export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" crossorigin="anonymous"></script>
+
+  <style>
+    :root {
+      --wine: #6e1f2f;
+      --wine-dark: #48111c;
+      --gold: #d4af37;
+      --gold-light: #f3e09f;
+      --ivory: #fbf7f2;
+      --blush: #f6e7e6;
+      --ink: #3a2226;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      overflow-x: hidden;
+      background-color: var(--ivory);
+      color: var(--ink);
+      font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, sans-serif;
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body.locked {
+      overflow: hidden;
+      height: 100svh;
+    }
+
+    /* Continuous ivory-to-blush textured paper canvas */
+    .paper-bg {
+      background:
+        radial-gradient(circle at 12% 10%, rgba(246, 231, 230, 0.9) 0%, transparent 45%),
+        radial-gradient(circle at 88% 28%, rgba(212, 175, 55, 0.08) 0%, transparent 40%),
+        radial-gradient(circle at 20% 62%, rgba(246, 231, 230, 0.85) 0%, transparent 48%),
+        radial-gradient(circle at 82% 88%, rgba(110, 31, 47, 0.06) 0%, transparent 45%),
+        linear-gradient(180deg, #fbf7f2 0%, #f9efed 35%, #fbf7f2 68%, #f6e7e6 100%);
+    }
+
+    /* ---------- 1. OPENING 3D VELVET BOOK OVERLAY ---------- */
+    #bookOverlay {
+      position: fixed;
+      inset: 0;
+      z-index: 9000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 50% 42%, #fdf3f2 0%, #f3dddc 58%, #e4c3c2 100%);
+      perspective: 1400px;
+      overflow: hidden;
+      transition: opacity 0.9s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.9s ease;
+    }
+
+    #bookOverlay.opened {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .book-parallax-rose {
+      position: absolute;
+      pointer-events: none;
+      will-change: transform;
+      transition: transform 0.25s ease-out;
+    }
+
+    .book-stage {
+      position: relative;
+      width: min(74vw, 290px);
+      aspect-ratio: 3 / 4.25;
+      transform-style: preserve-3d;
+      transform: rotateX(8deg) rotateY(-12deg) scale(1);
+      transition: transform 1.25s cubic-bezier(0.22, 1, 0.36, 1);
+      cursor: pointer;
+    }
+
+    .book-stage.opening {
+      transform: rotateX(0deg) rotateY(0deg) scale(1.62) translateZ(150px);
+    }
+
+    .book-shadow {
+      position: absolute;
+      inset: 6% -4% -6% 4%;
+      background: radial-gradient(ellipse at center, rgba(72, 17, 28, 0.42) 0%, transparent 72%);
+      transform: translateZ(-26px);
+      pointer-events: none;
+    }
+
+    .book-pages {
+      position: absolute;
+      inset: 4px 4px 4px 8px;
+      border-radius: 4px 14px 14px 4px;
+      background: linear-gradient(135deg, #fbf7f2 0%, #f4ebe0 100%);
+      box-shadow: inset 10px 0 18px rgba(110, 31, 47, 0.14);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 20px;
+      transform: translateZ(-2px);
+    }
+
+    .book-spine {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 24px;
+      background: linear-gradient(90deg, #3c0c16 0%, #6e1f2f 45%, #4a121e 100%);
+      transform-origin: left center;
+      transform: rotateY(-90deg);
+      border-radius: 6px 0 0 6px;
+    }
+
+    .book-cover {
+      position: absolute;
+      inset: 0;
+      border-radius: 5px 16px 16px 5px;
+      transform-origin: left center;
+      transform-style: preserve-3d;
+      transition: transform 1.15s cubic-bezier(0.32, 0.08, 0.24, 1);
+      background:
+        radial-gradient(circle at 28% 20%, rgba(164, 52, 74, 0.38) 0%, transparent 55%),
+        radial-gradient(circle at 80% 85%, rgba(40, 8, 15, 0.6) 0%, transparent 60%),
+        linear-gradient(145deg, #7d2436 0%, #6e1f2f 48%, #4d121f 100%);
+      box-shadow:
+        inset 12px 0 22px rgba(25, 4, 9, 0.42),
+        inset -2px 0 4px rgba(243, 224, 159, 0.28),
+        10px 18px 34px rgba(64, 15, 25, 0.38);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      backface-visibility: hidden;
+    }
+
+    .book-stage.opening .book-cover {
+      transform: rotateY(-158deg);
+    }
+
+    .book-cover-frame {
+      position: absolute;
+      inset: 12px;
+      border: 1.5px solid rgba(212, 175, 55, 0.78);
+      border-radius: 3px 11px 11px 3px;
+      pointer-events: none;
+    }
+
+    .book-cover-frame::after {
+      content: '';
+      position: absolute;
+      inset: 4px;
+      border: 0.75px solid rgba(243, 224, 159, 0.42);
+      border-radius: 2px 8px 8px 2px;
+    }
+
+    @keyframes pulseGentle {
+      0%, 100% { transform: translateY(0) scale(1); opacity: 0.92; }
+      50% { transform: translateY(-3px) scale(1.03); opacity: 1; }
+    }
+    .tap-hint {
+      animation: pulseGentle 2.2s ease-in-out infinite;
+    }
+
+    /* ---------- AMBIENT MARIGOLDS & PARALLAX ROSES ---------- */
+    #marigoldBar {
+      position: fixed;
+      top: -6px;
+      left: 0;
+      right: 0;
+      height: 76px;
+      z-index: 40;
+      pointer-events: none;
+      display: flex;
+      justify-content: space-between;
+      padding: 0 2px;
+      opacity: 0;
+      transition: opacity 0.8s ease;
+    }
+    #marigoldBar.visible { opacity: 1; }
+
+    .marigold-strand {
+      width: 34px;
+      height: 74px;
+      transform-origin: top center;
+      will-change: transform;
+      transition: transform 0.22s ease-out;
+    }
+
+    .ambient-rose {
+      position: fixed;
+      z-index: 35;
+      pointer-events: none;
+      will-change: transform;
+      opacity: 0;
+      transition: opacity 1s ease;
+    }
+    .ambient-rose.visible { opacity: 0.92; }
+
+    @keyframes roseSway {
+      0%, 100% { transform: rotate(-2.5deg) scale(1); }
+      50% { transform: rotate(2.5deg) scale(1.035); }
+    }
+    .rose-inner {
+      width: 100%;
+      height: 100%;
+      animation: roseSway 7s ease-in-out infinite;
+      will-change: transform;
+    }
+
+    /* ---------- 2. HERO SECTION (1 PHONE SCREEN HIGH, GOLD ARCH) ---------- */
+    #heroSection {
+      position: relative;
+      height: 100svh;
+      min-height: 600px;
+      max-height: 980px;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 46px 14px 18px;
+      overflow: hidden;
+    }
+
+    .hero-arch-frame {
+      position: relative;
+      width: min(92vw, 404px);
+      height: 100%;
+      max-height: 780px;
+      border-radius: 210px 210px 26px 26px;
+      border: 1.5px solid rgba(212, 175, 55, 0.9);
+      box-shadow:
+        0 18px 46px rgba(110, 31, 47, 0.14),
+        inset 0 0 0 1px rgba(251, 247, 242, 0.7);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: clamp(14px, 2.2vh, 24px) 16px clamp(10px, 1.6vh, 18px);
+      background-color: #f7ece8;
+    }
+
+    .hero-arch-inner-border {
+      position: absolute;
+      inset: 7px;
+      border-radius: 204px 204px 20px 20px;
+      border: 1px solid rgba(212, 175, 55, 0.55);
+      pointer-events: none;
+      z-index: 4;
+    }
+
+    @keyframes slowKenBurns {
+      0% { transform: scale(1.0) translate3d(0, 0, 0); }
+      50% { transform: scale(1.07) translate3d(0, -1%, 0); }
+      100% { transform: scale(1.0) translate3d(0, 0, 0); }
+    }
+
+    .hero-bg-photo {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 26%;
+      opacity: 0.88;
+      z-index: 1;
+      will-change: transform;
+      animation: slowKenBurns 22s ease-in-out infinite;
+    }
+
+    .hero-arch-veil {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      background:
+        radial-gradient(ellipse 84% 52% at 50% 48%, rgba(251, 247, 242, 0.30) 0%, rgba(251, 247, 242, 0.10) 100%),
+        linear-gradient(
+          180deg,
+          rgba(251, 247, 242, 0.56) 0%,
+          rgba(251, 247, 242, 0.18) 30%,
+          rgba(248, 236, 234, 0.22) 68%,
+          rgba(251, 247, 242, 0.64) 100%
+        );
+      pointer-events: none;
+    }
+
+    .hero-content {
+      position: relative;
+      z-index: 5;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      text-align: center;
+    }
+
+    .hero-text-glow {
+      text-shadow:
+        0 0 8px rgba(251, 247, 242, 0.98),
+        0 0 18px rgba(251, 247, 242, 0.95),
+        0 1px 4px rgba(255, 255, 255, 0.92);
+    }
+
+    .hero-names-backdrop {
+      background: radial-gradient(
+        ellipse 96% 88% at 50% 50%,
+        rgba(251, 247, 242, 0.74) 0%,
+        rgba(251, 247, 242, 0.44) 62%,
+        rgba(251, 247, 242, 0) 100%
+      );
+      border-radius: 28px;
+      padding: 8px 10px;
+    }
+
+    .hero-family-line {
+      font-weight: 500;
+      color: #2f181c;
+      text-shadow:
+        0 0 3px rgba(255, 252, 247, 1),
+        0 0 8px rgba(251, 247, 242, 0.98),
+        0 1px 2px rgba(255, 255, 255, 0.96);
+    }
+
+    .hindi-shloka {
+      font-family: 'Amita', 'Noto Serif Devanagari', 'Mangal', Georgia, serif;
+      color: var(--wine);
+      font-weight: 700;
+      line-height: 1.42;
+      letter-spacing: 0.01em;
+    }
+
+    .hero-emblem-glow {
+      filter:
+        drop-shadow(0 0 4px rgba(251, 247, 242, 0.98))
+        drop-shadow(0 0 10px rgba(251, 247, 242, 0.92));
+    }
+
+    /* Typed letter soft blur-in appearance (GPU opacity + transform only) */
+    .typed-char {
+      display: inline-block;
+      opacity: 0;
+      transform: translateY(8px) scale(0.92);
+      transition: opacity 0.42s ease, transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .typed-char.show {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    @keyframes bounceArrow {
+      0%, 100% { transform: translateY(0); opacity: 0.72; }
+      50% { transform: translateY(6px); opacity: 1; }
+    }
+    .scroll-arrow {
+      animation: bounceArrow 1.8s ease-in-out infinite;
+    }
+
+    /* ---------- SCROLL REVEAL ---------- */
+    .reveal-el {
+      opacity: 0;
+      transform: translateY(18px);
+      transition: opacity 0.75s cubic-bezier(0.22, 1, 0.36, 1), transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: opacity, transform;
+    }
+    .reveal-el.in-view {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* ---------- 3. SAVE THE DATE PULL-TO-REVEAL SCROLL ---------- */
+    .scroll-rod {
+      position: relative;
+      width: min(88vw, 356px);
+      height: 16px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, #f5e2a3 0%, #d4af37 45%, #8d6416 100%);
+      box-shadow: 0 6px 14px rgba(110, 31, 47, 0.24);
+      z-index: 6;
+    }
+    .scroll-rod::before,
+    .scroll-rod::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #fff0bb 0%, #d4af37 55%, #7d5812 100%);
+      box-shadow: 0 3px 8px rgba(72, 17, 28, 0.28);
+    }
+    .scroll-rod::before { left: -12px; }
+    .scroll-rod::after { right: -12px; }
+
+    .scroll-paper-wrap {
+      width: min(80vw, 320px);
+      overflow: hidden;
+      height: 22px;
+      transition: height 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+      position: relative;
+      margin-top: -6px;
+      border-left: 1px solid rgba(212, 175, 55, 0.6);
+      border-right: 1px solid rgba(212, 175, 55, 0.6);
+      background: linear-gradient(180deg, #f4e6d8 0%, #fbf7f2 16%, #fbf7f2 86%, #f3e4d8 100%);
+      box-shadow: 0 12px 28px rgba(110, 31, 47, 0.14);
+    }
+    .scroll-paper-wrap.unrolled {
+      height: 315px;
+    }
+
+    .scroll-bottom-rod {
+      width: min(84vw, 336px);
+      height: 12px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, #f5e2a3 0%, #c99d2c 52%, #7d5812 100%);
+      box-shadow: 0 5px 12px rgba(110, 31, 47, 0.22);
+      position: relative;
+      z-index: 6;
+    }
+
+    .tassel-handle {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+      padding: 6px 20px 10px;
+    }
+    .tassel-handle:active { cursor: grabbing; }
+
+    @keyframes fingerPull {
+      0%, 100% { transform: translateY(0); opacity: 0.95; }
+      55% { transform: translateY(14px); opacity: 1; }
+    }
+    .finger-hint {
+      animation: fingerPull 1.6s ease-in-out infinite;
+    }
+
+    /* ---------- 4. WEDDING FESTIVITIES — TABBED VERTICAL TIMELINE ---------- */
+    .day-tabs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      width: 100%;
+      max-width: 310px;
+      margin: 0 auto 16px;
+    }
+    .day-tab {
+      appearance: none;
+      border: 1px solid rgba(212, 175, 55, 0.58);
+      background: rgba(251, 247, 242, 0.94);
+      color: var(--wine);
+      border-radius: 999px;
+      padding: 8px 4px;
+      font-family: 'Montserrat', sans-serif;
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      box-shadow: 0 4px 12px rgba(110, 31, 47, 0.07);
+      transition: background 0.25s ease, color 0.25s ease, border-color 0.25s ease, transform 0.2s ease, box-shadow 0.25s ease;
+      white-space: nowrap;
+    }
+    .day-tab:active { transform: scale(0.95); }
+    .day-tab.active {
+      background: linear-gradient(135deg, var(--wine) 0%, var(--wine-dark) 100%);
+      color: var(--gold-light);
+      border-color: var(--gold-light);
+      box-shadow: 0 7px 18px rgba(110, 31, 47, 0.26);
+    }
+    .day-tab-sub {
+      display: block;
+      font-size: 0.56rem;
+      font-weight: 500;
+      opacity: 0.75;
+      margin-top: 1px;
+      letter-spacing: 0.02em;
+    }
+    .day-tab.active .day-tab-sub {
+      opacity: 0.92;
+      color: #f6e7be;
+    }
+
+    .timeline-viewport {
+      position: relative;
+      width: 100%;
+      max-width: 396px;
+      margin: 0 auto;
+      touch-action: pan-y;
+      user-select: none;
+    }
+    .timeline-card {
+      background: linear-gradient(180deg, rgba(255, 252, 247, 0.95) 0%, rgba(251, 243, 234, 0.92) 100%);
+      border: 1.2px solid rgba(212, 175, 55, 0.58);
+      border-radius: 22px;
+      padding: 20px 15px 18px;
+      box-shadow: 0 14px 32px rgba(110, 31, 47, 0.11);
+      text-align: left;
+      animation: timelineIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .timeline-card + .timeline-card {
+      margin-top: 14px;
+    }
+    @keyframes timelineIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .tl-day-header {
+      text-align: center;
+      margin-bottom: 16px;
+    }
+    .tl-day-title {
+      font-size: 1.15rem;
+      font-weight: 600;
+      color: #9e7724;
+      line-height: 1.25;
+    }
+    .tl-day-badge {
+      display: inline-block;
+      margin-top: 3px;
+      font-size: 0.63rem;
+      font-weight: 600;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: #8c2b3e;
+    }
+    .tl-divider {
+      display: block;
+      width: 136px;
+      height: 14px;
+      margin: 6px auto 0;
+    }
+
+    .tl-list {
+      position: relative;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    .tl-item {
+      position: relative;
+      display: grid;
+      grid-template-columns: 48px 1fr;
+      gap: 12px;
+      align-items: start;
+      padding-bottom: 17px;
+    }
+    .tl-item:last-child {
+      padding-bottom: 2px;
+    }
+    .tl-item:not(:last-child)::before {
+      content: '';
+      position: absolute;
+      left: 23.5px;
+      top: 48px;
+      bottom: 2px;
+      border-left: 1.6px dotted rgba(212, 175, 55, 0.85);
+      pointer-events: none;
+    }
+
+    .tl-node {
+      position: relative;
+      z-index: 2;
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #fffdf9 0%, #f8eedc 100%);
+      border: 1.4px solid var(--gold);
+      color: var(--wine);
+      box-shadow: 0 0 0 3px rgba(243, 224, 159, 0.28), 0 4px 10px rgba(110, 31, 47, 0.1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .tl-body {
+      padding-top: 1px;
+      min-width: 0;
+    }
+    .tl-time {
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #a67c22;
+      line-height: 1.25;
+    }
+    .tl-name {
+      font-size: 1.03rem;
+      font-weight: 700;
+      color: var(--wine);
+      line-height: 1.24;
+      margin-top: 2px;
+    }
+    .tl-place {
+      font-size: 0.74rem;
+      color: #6e4e55;
+      line-height: 1.38;
+      margin-top: 2px;
+    }
+    .tl-pills {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .dress-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 252, 247, 0.98);
+      border: 1px solid rgba(212, 175, 55, 0.55);
+      font-size: 0.68rem;
+      font-weight: 600;
+      color: var(--ink);
+      line-height: 1.2;
+    }
+    .dress-swatch {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 1.2px solid rgba(58, 34, 38, 0.24);
+      flex-shrink: 0;
+    }
+
+    .tl-item.is-bridge .tl-body-link {
+      display: block;
+      background: linear-gradient(135deg, rgba(110, 31, 47, 0.06) 0%, rgba(212, 175, 55, 0.14) 100%);
+      border: 1px solid rgba(212, 175, 55, 0.52);
+      border-radius: 14px;
+      padding: 8px 10px 9px;
+      margin: -5px 0 0 -4px;
+      text-decoration: none;
+      color: inherit;
+      transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+    .tl-item.is-bridge .tl-body-link:active {
+      transform: scale(0.98);
+      border-color: var(--wine);
+    }
+    .tl-jump-chip {
+      display: inline-flex;
+      align-items: center;
+      font-size: 0.65rem;
+      font-weight: 600;
+      color: var(--wine);
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(110, 31, 47, 0.09);
+    }
+
+    .tl-view-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 10px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px dashed rgba(212, 175, 55, 0.78);
+      background: rgba(251, 247, 242, 0.78);
+      color: var(--wine);
+      font-family: 'Montserrat', sans-serif;
+      font-size: 0.72rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s ease;
+    }
+    .tl-view-toggle:active {
+      background: rgba(243, 224, 159, 0.5);
+    }
+
+    @keyframes recPulse {
+      0% { transform: scale(1); box-shadow: 0 20px 40px rgba(72, 17, 28, 0.25); }
+      45% { transform: scale(1.022); box-shadow: 0 0 0 6px rgba(243, 224, 159, 0.5), 0 24px 48px rgba(72, 17, 28, 0.35); }
+      100% { transform: scale(1); box-shadow: 0 20px 40px rgba(72, 17, 28, 0.25); }
+    }
+    #receptionCard.highlight-pulse {
+      animation: recPulse 0.95s ease;
+    }
+
+    /* ---------- 5. OUR STORY 3D SWIPEABLE PHOTO CAROUSEL ---------- */
+    .carousel-viewport {
+      position: relative;
+      width: 100%;
+      overflow: hidden;
+      perspective: 1100px;
+      touch-action: pan-y;
+      user-select: none;
+    }
+
+    .carousel-track {
+      position: relative;
+      width: 100%;
+      height: 416px;
+      transform-style: preserve-3d;
+    }
+
+    .c3d-card {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: min(76vw, 294px);
+      height: 392px;
+      margin-left: calc(min(76vw, 294px) / -2);
+      margin-top: -196px;
+      border-radius: 24px;
+      overflow: hidden;
+      border: 1.5px solid rgba(212, 175, 55, 0.72);
+      box-shadow: 0 18px 36px rgba(72, 17, 28, 0.22);
+      transition: transform 0.48s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease;
+      will-change: transform, opacity;
+      background-color: #4a121e;
+      cursor: pointer;
+    }
+
+    .c3d-card.is-neighbor {
+      opacity: 0.56;
+    }
+
+    .c3d-card .neighbor-frost {
+      position: absolute;
+      inset: 0;
+      background: rgba(251, 247, 242, 0.34);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.35s ease;
+      z-index: 8;
+    }
+    .c3d-card.is-neighbor .neighbor-frost {
+      opacity: 1;
+    }
+
+    /* ---------- 6. GRAND RECEPTION SPARKLES ---------- */
+    @keyframes twinkle {
+      0%, 100% { opacity: 0.25; transform: scale(0.75); }
+      50% { opacity: 1; transform: scale(1.25); }
+    }
+    .sparkle-dot {
+      position: absolute;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #fff5c8 0%, #d4af37 60%, transparent 100%);
+      animation: twinkle 2.8s ease-in-out infinite;
+      pointer-events: none;
+    }
+
+    /* ---------- 7. LOCATION MAP ROUTE ANIMATION ---------- */
+    @keyframes dashRoute {
+      to { stroke-dashoffset: -44; }
+    }
+    .route-dash {
+      stroke-dasharray: 8 6;
+      animation: dashRoute 2.2s linear infinite;
+    }
+    @keyframes pinPulse {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-5px); }
+    }
+    .map-pin-anim {
+      animation: pinPulse 1.9s ease-in-out infinite;
+      transform-origin: center bottom;
+    }
+
+    /* ---------- FLOATING CONTROLS & TOAST ---------- */
+    .float-pill {
+      position: fixed;
+      bottom: max(16px, env(safe-area-inset-bottom));
+      z-index: 60;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(10px);
+      transition: opacity 0.5s ease, transform 0.5s ease;
+    }
+    .float-pill.visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+
+    /* Pause off-screen animations cleanly */
+    .paused-anim,
+    .paused-anim * {
+      animation-play-state: paused !important;
+    }
+
+    /* Media Picker Modal */
+    #mediaModal {
+      position: fixed;
+      inset: 0;
+      z-index: 9500;
+      background: rgba(42, 10, 17, 0.62);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    #mediaModal.open {
+      display: flex;
+    }
+
+    #toastBox {
+      position: fixed;
+      bottom: 74px;
+      left: 50%;
+      transform: translateX(-50%) translateY(12px);
+      z-index: 9999;
+      background: rgba(74, 18, 30, 0.94);
+      color: #fbf7f2;
+      border: 1px solid rgba(212, 175, 55, 0.7);
+      padding: 9px 18px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s ease, transform 0.3s ease;
+      white-space: nowrap;
+      max-width: 90vw;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #toastBox.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:Montserrat, system-ui, sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0px}.inset-2\.5{inset:0.625rem}.-bottom-10{bottom:-2.5rem}.-bottom-2{bottom:-0.5rem}.-bottom-5{bottom:-1.25rem}.-bottom-6{bottom:-1.5rem}.-bottom-8{bottom:-2rem}.-left-10{left:-2.5rem}.-left-2{left:-0.5rem}.-left-5{left:-1.25rem}.-left-7{left:-1.75rem}.-left-8{left:-2rem}.-right-12{right:-3rem}.-right-2{right:-0.5rem}.-right-5{right:-1.25rem}.-right-7{right:-1.75rem}.-right-8{right:-2rem}.-top-2{top:-0.5rem}.-top-5{top:-1.25rem}.-top-6{top:-1.5rem}.-top-7{top:-1.75rem}.-top-8{top:-2rem}.bottom-2\.5{bottom:0.625rem}.left-4{left:1rem}.right-2\.5{right:0.625rem}.right-3{right:0.75rem}.right-4{right:1rem}.top-3{top:0.75rem}.z-10{z-index:10}.z-50{z-index:50}.z-\[9200\]{z-index:9200}.mx-auto{margin-left:auto;margin-right:auto}.my-0\.5{margin-top:0.125rem;margin-bottom:0.125rem}.my-1\.5{margin-top:0.375rem;margin-bottom:0.375rem}.my-3{margin-top:0.75rem;margin-bottom:0.75rem}.my-4{margin-top:1rem;margin-bottom:1rem}.my-auto{margin-top:auto;margin-bottom:auto}.-mt-1{margin-top:-0.25rem}.mb-1{margin-bottom:0.25rem}.mb-1\.5{margin-bottom:0.375rem}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.mb-4{margin-bottom:1rem}.mb-5{margin-bottom:1.25rem}.mt-0\.5{margin-top:0.125rem}.mt-1{margin-top:0.25rem}.mt-1\.5{margin-top:0.375rem}.mt-2{margin-top:0.5rem}.mt-2\.5{margin-top:0.625rem}.mt-3{margin-top:0.75rem}.mt-4{margin-top:1rem}.mt-5{margin-top:1.25rem}.mt-6{margin-top:1.5rem}.mt-8{margin-top:2rem}.block{display:block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.h-1\.5{height:0.375rem}.h-10{height:2.5rem}.h-11{height:2.75rem}.h-14{height:3.5rem}.h-16{height:4rem}.h-2\.5{height:0.625rem}.h-20{height:5rem}.h-24{height:6rem}.h-28{height:7rem}.h-32{height:8rem}.h-36{height:9rem}.h-4{height:1rem}.h-44{height:11rem}.h-48{height:12rem}.h-52{height:13rem}.h-7{height:1.75rem}.h-8{height:2rem}.h-9{height:2.25rem}.h-\[1px\]{height:1px}.h-\[30px\]{height:30px}.h-\[315px\]{height:315px}.h-full{height:100%}.max-h-\[90svh\]{max-height:90svh}.min-h-\[32px\]{min-height:32px}.min-h-\[34px\]{min-height:34px}.w-1\/4{width:25%}.w-10{width:2.5rem}.w-11{width:2.75rem}.w-14{width:3.5rem}.w-16{width:4rem}.w-2\.5{width:0.625rem}.w-20{width:5rem}.w-24{width:6rem}.w-28{width:7rem}.w-32{width:8rem}.w-36{width:9rem}.w-4{width:1rem}.w-40{width:10rem}.w-44{width:11rem}.w-48{width:12rem}.w-5{width:1.25rem}.w-8{width:2rem}.w-9{width:2.25rem}.w-\[24px\]{width:24px}.w-\[2px\]{width:2px}.w-full{width:100%}.max-w-\[230px\]{max-width:230px}.max-w-\[270px\]{max-width:270px}.max-w-\[290px\]{max-width:290px}.max-w-\[295px\]{max-width:295px}.max-w-\[310px\]{max-width:310px}.max-w-\[330px\]{max-width:330px}.max-w-\[348px\]{max-width:348px}.max-w-\[380px\]{max-width:380px}.max-w-\[460px\]{max-width:460px}.flex-1{flex:1 1 0%}.cursor-pointer{cursor:pointer}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.flex-col{flex-direction:column}.items-center{align-items:center}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-2\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.625rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.625rem * var(--tw-space-y-reverse))}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rounded-2xl{border-radius:1rem}.rounded-3xl{border-radius:1.5rem}.rounded-\[22px\]{border-radius:22px}.rounded-\[26px\]{border-radius:26px}.rounded-\[28px\]{border-radius:28px}.rounded-full{border-radius:9999px}.rounded-xl{border-radius:0.75rem}.rounded-b-xl{border-bottom-right-radius:0.75rem;border-bottom-left-radius:0.75rem}.border{border-width:1px}.border-t{border-top-width:1px}.border-t-2{border-top-width:2px}.border-gold{--tw-border-opacity:1;border-color:rgb(212 175 55 / var(--tw-border-opacity, 1))}.border-gold\/35{border-color:rgb(212 175 55 / 0.35)}.border-gold\/40{border-color:rgb(212 175 55 / 0.4)}.border-gold\/50{border-color:rgb(212 175 55 / 0.5)}.border-gold\/60{border-color:rgb(212 175 55 / 0.6)}.border-gold\/65{border-color:rgb(212 175 55 / 0.65)}.border-gold\/70{border-color:rgb(212 175 55 / 0.7)}.border-gold\/75{border-color:rgb(212 175 55 / 0.75)}.border-ivory\/75{border-color:rgb(251 247 242 / 0.75)}.bg-\[\#f5ebe1\]{--tw-bg-opacity:1;background-color:rgb(245 235 225 / var(--tw-bg-opacity, 1))}.bg-blush{--tw-bg-opacity:1;background-color:rgb(246 231 230 / var(--tw-bg-opacity, 1))}.bg-blush\/60{background-color:rgb(246 231 230 / 0.6)}.bg-blushDeep{--tw-bg-opacity:1;background-color:rgb(236 211 209 / var(--tw-bg-opacity, 1))}.bg-ivory{--tw-bg-opacity:1;background-color:rgb(251 247 242 / var(--tw-bg-opacity, 1))}.bg-ivory\/85{background-color:rgb(251 247 242 / 0.85)}.bg-ivory\/90{background-color:rgb(251 247 242 / 0.9)}.bg-ivory\/95{background-color:rgb(251 247 242 / 0.95)}.bg-wine{--tw-bg-opacity:1;background-color:rgb(110 31 47 / var(--tw-bg-opacity, 1))}.bg-wine\/15{background-color:rgb(110 31 47 / 0.15)}.bg-wineDark\/70{background-color:rgb(74 18 30 / 0.7)}.bg-gradient-to-b{background-image:linear-gradient(to bottom, var(--tw-gradient-stops))}.bg-gradient-to-br{background-image:linear-gradient(to bottom right, var(--tw-gradient-stops))}.bg-gradient-to-l{background-image:linear-gradient(to left, var(--tw-gradient-stops))}.bg-gradient-to-r{background-image:linear-gradient(to right, var(--tw-gradient-stops))}.bg-gradient-to-tr{background-image:linear-gradient(to top right, var(--tw-gradient-stops))}.from-goldDark{--tw-gradient-from:#a67c22 var(--tw-gradient-from-position);--tw-gradient-to:rgb(166 124 34 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-goldLight{--tw-gradient-from:#f1dc97 var(--tw-gradient-from-position);--tw-gradient-to:rgb(241 220 151 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-transparent{--tw-gradient-from:transparent var(--tw-gradient-from-position);--tw-gradient-to:rgb(0 0 0 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-wine{--tw-gradient-from:#6e1f2f var(--tw-gradient-from-position);--tw-gradient-to:rgb(110 31 47 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-wineLight{--tw-gradient-from:#8c2b3e var(--tw-gradient-from-position);--tw-gradient-to:rgb(140 43 62 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.via-gold{--tw-gradient-to:rgb(212 175 55 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #d4af37 var(--tw-gradient-via-position), var(--tw-gradient-to)}.via-wine{--tw-gradient-to:rgb(110 31 47 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #6e1f2f var(--tw-gradient-via-position), var(--tw-gradient-to)}.via-wineLight{--tw-gradient-to:rgb(140 43 62 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #8c2b3e var(--tw-gradient-via-position), var(--tw-gradient-to)}.to-gold{--tw-gradient-to:#d4af37 var(--tw-gradient-to-position)}.to-goldDark{--tw-gradient-to:#a67c22 var(--tw-gradient-to-position)}.to-goldLight{--tw-gradient-to:#f1dc97 var(--tw-gradient-to-position)}.to-transparent{--tw-gradient-to:transparent var(--tw-gradient-to-position)}.to-wineDark{--tw-gradient-to:#4a121e var(--tw-gradient-to-position)}.object-contain{object-fit:contain}.p-1{padding:0.25rem}.p-1\.5{padding:0.375rem}.p-3{padding:0.75rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-7{padding:1.75rem}.px-1{padding-left:0.25rem;padding-right:0.25rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.pb-12{padding-bottom:3rem}.pb-14{padding-bottom:3.5rem}.pb-24{padding-bottom:6rem}.pt-1{padding-top:0.25rem}.pt-10{padding-top:2.5rem}.pt-3{padding-top:0.75rem}.pt-6{padding-top:1.5rem}.pt-8{padding-top:2rem}.text-left{text-align:left}.text-center{text-align:center}.font-serif{font-family:"Playfair Display", Georgia, serif}.text-\[10\.5px\]{font-size:10.5px}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-\[12\.5px\]{font-size:12.5px}.text-\[15px\]{font-size:15px}.text-\[17px\]{font-size:17px}.text-\[26px\]{font-size:26px}.text-\[28px\]{font-size:28px}.text-\[29px\]{font-size:29px}.text-\[30px\]{font-size:30px}.text-\[32px\]{font-size:32px}.text-\[9\.5px\]{font-size:9.5px}.text-\[9px\]{font-size:9px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-normal{font-weight:400}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.italic{font-style:italic}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.leading-snug{line-height:1.375}.leading-tight{line-height:1.25}.tracking-\[0\.16em\]{letter-spacing:0.16em}.tracking-\[0\.18em\]{letter-spacing:0.18em}.tracking-\[0\.24em\]{letter-spacing:0.24em}.tracking-\[0\.26em\]{letter-spacing:0.26em}.tracking-\[0\.28em\]{letter-spacing:0.28em}.tracking-\[0\.2em\]{letter-spacing:0.2em}.tracking-\[0\.3em\]{letter-spacing:0.3em}.tracking-wide{letter-spacing:0.025em}.tracking-wider{letter-spacing:0.05em}.text-gold{--tw-text-opacity:1;color:rgb(212 175 55 / var(--tw-text-opacity, 1))}.text-gold\/80{color:rgb(212 175 55 / 0.8)}.text-goldDark{--tw-text-opacity:1;color:rgb(166 124 34 / var(--tw-text-opacity, 1))}.text-goldLight{--tw-text-opacity:1;color:rgb(241 220 151 / var(--tw-text-opacity, 1))}.text-goldLight\/80{color:rgb(241 220 151 / 0.8)}.text-goldLight\/90{color:rgb(241 220 151 / 0.9)}.text-ink{--tw-text-opacity:1;color:rgb(58 34 38 / var(--tw-text-opacity, 1))}.text-ink\/65{color:rgb(58 34 38 / 0.65)}.text-ink\/75{color:rgb(58 34 38 / 0.75)}.text-ink\/80{color:rgb(58 34 38 / 0.8)}.text-ivory\/90{color:rgb(251 247 242 / 0.9)}.text-ivory\/95{color:rgb(251 247 242 / 0.95)}.text-wine{--tw-text-opacity:1;color:rgb(110 31 47 / var(--tw-text-opacity, 1))}.text-wine\/80{color:rgb(110 31 47 / 0.8)}.text-wine\/90{color:rgb(110 31 47 / 0.9)}.text-wineDark{--tw-text-opacity:1;color:rgb(74 18 30 / var(--tw-text-opacity, 1))}.text-wineLight{--tw-text-opacity:1;color:rgb(140 43 62 / var(--tw-text-opacity, 1))}.accent-wine{accent-color:#6e1f2f}.opacity-75{opacity:0.75}.opacity-85{opacity:0.85}.opacity-90{opacity:0.9}.shadow{--tw-shadow:0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color), 0 1px 2px -1px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-md{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color), 0 8px 10px -6px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-transform{transition-property:transform;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-300{transition-duration:300ms}.active\:scale-90:active{--tw-scale-x:.9;--tw-scale-y:.9;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.active\:scale-95:active{--tw-scale-x:.95;--tw-scale-y:.95;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}@media (min-width: 640px){.sm\:h-11{height:2.75rem}.sm\:h-\[34px\]{height:34px}.sm\:w-11{width:2.75rem}.sm\:w-44{width:11rem}.sm\:w-\[28px\]{width:28px}.sm\:text-2xl{font-size:1.5rem;line-height:2rem}.sm\:text-\[10\.5px\]{font-size:10.5px}.sm\:text-\[11px\]{font-size:11px}.sm\:text-\[13\.5px\]{font-size:13.5px}.sm\:text-\[17px\]{font-size:17px}.sm\:text-\[18px\]{font-size:18px}.sm\:text-\[35px\]{font-size:35px}.sm\:text-\[38px\]{font-size:38px}.sm\:text-\[9\.5px\]{font-size:9.5px}}</style></head>
+<body class="locked paper-bg">
+
+  <!-- Petal & Confetti Canvas -->
+  <canvas id="petalCanvas" class="fixed inset-0 z-50 pointer-events-none"></canvas>
+
+  <!-- Toast Notification -->
+  <div id="toastBox" role="status" aria-live="polite"></div>
+
+  <!-- Top-Right Vercel ZIP Export Button (auto-hidden inside exported guest site) -->
+  <button id="quickZipBtn" type="button" class="fixed top-3 right-3 z-[9200] flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-gradient-to-r from-goldDark via-gold to-goldDark text-wineDark text-[11px] font-bold uppercase tracking-wider shadow-lg border border-ivory/75 active:scale-95 transition-transform">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+    <span>Download ZIP</span>
+  </button>
+
+  <!-- =========================================================
+       1. OPENING 3D WINE-VELVET BOOK
+       ========================================================= -->
+  <div id="bookOverlay" aria-label="Wedding Invitation Book Cover">
+    <!-- Blurred 3D roses behind the book (parallax) -->
+    <img id="bookRoseBack1" alt="" class="book-parallax-rose w-44 h-44 -top-8 -left-10 opacity-75">
+    <img id="bookRoseBack2" alt="" class="book-parallax-rose w-48 h-48 -bottom-10 -right-12 opacity-75">
+
+    <!-- 3D Book -->
+    <div id="bookStage" class="book-stage" role="button" tabindex="0" aria-label="Tap the book to open">
+      <div class="book-shadow"></div>
+      <div class="book-spine"></div>
+
+      <!-- Inner First Page Preview -->
+      <div class="book-pages">
+        <div class="w-10 h-10 mb-2" id="bookInnerGanesh"></div>
+        <p class="font-serif text-wine text-lg italic">Ayush &amp; Saloni</p>
+        <p class="text-[10px] tracking-[0.24em] uppercase text-goldDark mt-1">29 January 2027</p>
+      </div>
+
+      <!-- Front Wine Velvet Cover -->
+      <div class="book-cover">
+        <div class="book-cover-frame"></div>
+        <p class="text-[9px] uppercase tracking-[0.3em] text-goldLight/90 mb-3">॥ श्री गणेशाय नमः ॥</p>
+        <div id="bookCoverGanesh" class="w-20 h-20 mb-3"></div>
+        <div class="w-14 h-[1px] bg-gradient-to-r from-transparent via-gold to-transparent mb-3"></div>
+        <h1 class="font-serif text-[26px] leading-tight text-goldLight tracking-wide text-center">
+          Ayush<br><span class="text-base italic font-normal text-gold">&amp;</span><br>Saloni
+        </h1>
+        <p class="text-[10px] tracking-[0.26em] uppercase text-goldLight/80 mt-4">Shubh Vivah</p>
+        <p class="text-[9px] tracking-[0.2em] text-gold/80 mt-1">29 · 01 · 2027</p>
+      </div>
+    </div>
+
+    <!-- Blurred 3D roses in front of the book (parallax) -->
+    <img id="bookRoseFront1" alt="" class="book-parallax-rose w-36 h-36 -bottom-6 -left-8 opacity-85">
+    <img id="bookRoseFront2" alt="" class="book-parallax-rose w-32 h-32 -top-6 -right-8 opacity-85">
+
+    <!-- Loader / Tap Prompt -->
+    <div class="mt-8 z-10 text-center px-6">
+      <div id="bookLoader" class="flex flex-col items-center gap-2">
+        <div class="w-36 h-1.5 rounded-full bg-wine/15 overflow-hidden">
+          <div id="loaderBar" class="h-full w-1/4 bg-gradient-to-r from-goldDark via-gold to-goldLight rounded-full transition-all duration-300"></div>
+        </div>
+        <p class="text-[11px] font-medium tracking-[0.18em] uppercase text-wine/80">Preparing your invite...</p>
+      </div>
+      <div id="bookTapPrompt" class="hidden tap-hint">
+        <button id="bookTapBtn" type="button" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-wine text-goldLight text-xs font-semibold tracking-[0.16em] uppercase shadow-lg border border-gold/60 active:scale-95 transition-transform">
+          <span>Tap the book to open</span>
+          <span>✨</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       AMBIENT HANGING MARIGOLDS & FIXED CORNER 3D ROSES
+       ========================================================= -->
+  <div id="marigoldBar" aria-hidden="true"></div>
+
+  <div id="roseTL" class="ambient-rose -top-7 -left-7 w-28 h-28" aria-hidden="true"><div class="rose-inner"><img alt="" class="w-full h-full object-contain"></div></div>
+  <div id="roseTR" class="ambient-rose -top-7 -right-7 w-28 h-28" aria-hidden="true"><div class="rose-inner" style="animation-delay:-1.8s"><img alt="" class="w-full h-full object-contain"></div></div>
+  <div id="roseBL" class="ambient-rose -bottom-8 -left-8 w-32 h-32" aria-hidden="true"><div class="rose-inner" style="animation-delay:-3.4s"><img alt="" class="w-full h-full object-contain"></div></div>
+  <div id="roseBR" class="ambient-rose -bottom-8 -right-8 w-32 h-32" aria-hidden="true"><div class="rose-inner" style="animation-delay:-4.9s"><img alt="" class="w-full h-full object-contain"></div></div>
+
+  <!-- =========================================================
+       MAIN CONTINUOUS INVITATION CONTENT
+       ========================================================= -->
+  <main id="inviteMain" class="relative z-10 w-full max-w-[460px] mx-auto pb-24">
+
+    <!-- 2. FIRST PAGE (HERO — EXACTLY 1 PHONE SCREEN HIGH) -->
+    <section id="heroSection" class="anim-watch">
+      <div class="hero-arch-frame">
+        <!-- Photo #2 softly pre-blurred & slowly zooming behind names -->
+        <img id="heroBgPhoto" class="hero-bg-photo" alt="Ayush and Saloni">
+        <div class="hero-arch-veil"></div>
+        <div class="hero-arch-inner-border"></div>
+
+        <div class="hero-content">
+          <!-- Top Medallion & Hindi Auspicious Invocations -->
+          <div class="flex flex-col items-center w-full">
+            <div id="heroGanesh" class="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-ivory/90 border border-gold/75 shadow-sm flex items-center justify-center p-1"></div>
+
+            <p class="hindi-shloka text-[15px] sm:text-[17px] mt-0.5 hero-text-glow" lang="hi">
+              श्री गणेशाय नमः
+            </p>
+
+            <!-- Traditional Jain Emblem (Prateek Chinha) -->
+            <div class="hero-emblem-glow my-0.5 flex items-center justify-center" aria-label="Jain Emblem">
+              <svg viewBox="0 0 64 80" class="w-[24px] h-[30px] sm:w-[28px] sm:h-[34px]" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-hidden="true">
+                <!-- Outer Three-Loka Frame with subtle ivory backdrop for photo legibility -->
+                <path d="M20 6 Q32 3 44 6 L40 38 Q39.5 40 40.5 42 L54 74 Q55 76 52 76 H12 Q9 76 10 74 L23.5 42 Q24.5 40 24 38 Z" fill="rgba(251,247,242,0.82)" stroke="#6e1f2f" stroke-width="2.6" stroke-linejoin="round"></path>
+                <!-- Siddhashila Crescent & Dot -->
+                <path d="M25 14 Q32 19 39 14" stroke="#6e1f2f" stroke-width="1.9" fill="none" stroke-linecap="round"></path>
+                <circle cx="32" cy="11.5" r="1.9" fill="#a67c22"></circle>
+                <!-- Auspicious Upright Swastika with Four Gold Dots -->
+                <g stroke="#6e1f2f" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" fill="none">
+                  <path d="M32 22 V32"></path>
+                  <path d="M27 27 H37"></path>
+                  <path d="M32 22 H37"></path>
+                  <path d="M37 27 V32"></path>
+                  <path d="M32 32 H27"></path>
+                  <path d="M27 27 V22"></path>
+                </g>
+                <g fill="#a67c22">
+                  <circle cx="29.5" cy="24.5" r="0.95"></circle>
+                  <circle cx="34.5" cy="24.5" r="0.95"></circle>
+                  <circle cx="34.5" cy="29.5" r="0.95"></circle>
+                  <circle cx="29.5" cy="29.5" r="0.95"></circle>
+                </g>
+                <!-- Raised Ahimsa Hand & Dharma Chakra -->
+                <path d="M24.5 69 V57 C24.5 55.6 26.2 55.2 26.5 56.6 V51.5 C26.5 49.7 29 49.7 29 51.5 V49.5 C29 47.7 31.6 47.7 31.6 49.5 V49 C31.6 47.2 34.2 47.2 34.2 49 V51 C34.2 49.3 36.8 49.3 36.8 51 V59.2 L39.6 56.2 C40.9 54.9 42.6 56.4 41.4 58 L37.2 65.5 C36.2 67.7 34.3 69 32.3 69 H24.5 Z" fill="rgba(246,231,190,0.72)" stroke="#6e1f2f" stroke-width="1.75" stroke-linejoin="round"></path>
+                <circle cx="31.5" cy="62" r="4.1" fill="#6e1f2f" stroke="#d4af37" stroke-width="1"></circle>
+                <circle cx="31.5" cy="62" r="1.4" fill="#f3e09f"></circle>
+              </svg>
+            </div>
+
+            <p class="hindi-shloka text-[15px] sm:text-[17px] hero-text-glow" lang="hi">
+              श्री महावीराय नमः
+            </p>
+
+            <!-- Delicate Symmetrical Floral Vine Divider -->
+            <svg viewBox="0 0 220 20" class="w-40 sm:w-44 h-4 mt-0.5 mb-1 hero-emblem-glow" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M110 10 C102 4 94 14 84 10 C70 4 54 14 36 10 C22 7 14 14 10 10 C8 7 12 4 16 6" stroke="#a67c22" stroke-width="1.2"></path>
+              <path d="M110 10 C118 4 126 14 136 10 C150 4 166 14 184 10 C198 7 206 14 210 10 C212 7 208 4 204 6" stroke="#a67c22" stroke-width="1.2"></path>
+              <path d="M110 10 C106 16 114 16 110 10 Z" fill="#d4af37" stroke="#6e1f2f" stroke-width="0.9"></path>
+              <path d="M92 8 C89 3 83 3 80 7 C84 9 89 10 92 8 Z" fill="rgba(212,175,55,0.32)" stroke="#6e1f2f" stroke-width="0.9"></path>
+              <path d="M128 8 C131 3 137 3 140 7 C136 9 131 10 128 8 Z" fill="rgba(212,175,55,0.32)" stroke="#6e1f2f" stroke-width="0.9"></path>
+              <path d="M68 10 C64 4 57 4 55 8 C59 11 64 12 68 10 Z" fill="rgba(212,175,55,0.32)" stroke="#6e1f2f" stroke-width="0.9"></path>
+              <path d="M152 10 C156 4 163 4 165 8 C161 11 156 12 152 10 Z" fill="rgba(212,175,55,0.32)" stroke="#6e1f2f" stroke-width="0.9"></path>
+              <path d="M46 11 C42 6 36 7 34 10 C38 13 43 13 46 11 Z" fill="rgba(212,175,55,0.24)" stroke="#6e1f2f" stroke-width="0.85"></path>
+              <path d="M174 11 C178 6 184 7 186 10 C182 13 177 13 174 11 Z" fill="rgba(212,175,55,0.24)" stroke="#6e1f2f" stroke-width="0.85"></path>
+              <circle cx="24" cy="11" r="1.4" fill="#a67c22"></circle>
+              <circle cx="196" cy="11" r="1.4" fill="#a67c22"></circle>
+            </svg>
+
+            <p class="text-[9px] sm:text-[9.5px] uppercase tracking-[0.24em] font-semibold text-wine/90 hero-text-glow">
+              Together with their families
+            </p>
+          </div>
+
+          <!-- Names & Parents -->
+          <div class="hero-names-backdrop flex flex-col items-center w-full max-w-[330px] my-auto">
+            <h1 id="groomNameTyped" class="font-serif text-[32px] sm:text-[38px] leading-none font-bold text-wine hero-text-glow tracking-wide min-h-[34px]"></h1>
+            <p class="text-[10.5px] sm:text-[11px] leading-snug mt-1 max-w-[295px] hero-family-line">
+              Son of <span class="font-semibold text-wine">Anil Kumar Chauhan Mehta</span> &amp; <span class="font-semibold text-wine">Sunita Chauhan Mehta</span>
+            </p>
+            <p class="text-[10px] sm:text-[10.5px] leading-snug mt-1 max-w-[310px] hero-family-line">
+              Grandson of <span class="font-semibold text-wineDark">Late Smt. Bhagwantabai</span> &amp;<br>
+              <span class="font-semibold text-wineDark">Late Shri Shantilal Ji Chauhan Mehta</span>
+            </p>
+
+            <div class="my-1.5 flex items-center gap-3 w-36">
+              <span class="h-[1px] flex-1 bg-gradient-to-r from-transparent to-gold"></span>
+              <span class="font-serif italic text-xl sm:text-2xl text-goldDark font-semibold hero-text-glow">&amp;</span>
+              <span class="h-[1px] flex-1 bg-gradient-to-l from-transparent to-gold"></span>
+            </div>
+
+            <h2 id="brideNameTyped" class="font-serif text-[29px] sm:text-[35px] leading-none font-bold text-wine hero-text-glow tracking-wide min-h-[32px]"></h2>
+            <p class="text-[10.5px] sm:text-[11px] leading-snug mt-1 max-w-[295px] hero-family-line">
+              Daughter of <span class="font-semibold text-wine">Late Shri Ashok Kumar Ji Jaroli</span> &amp; <span class="font-semibold text-wine">Late Smt. Reena Jaroli</span> (Kota)
+            </p>
+            <p class="text-[10px] sm:text-[10.5px] leading-snug mt-1 max-w-[310px] hero-family-line">
+              Granddaughter of <span class="font-semibold text-wineDark">Smt. Sobak Bai</span> &amp;<br>
+              <span class="font-semibold text-wineDark">Late Shri Laxmilal Ji Jaroli</span>
+            </p>
+          </div>
+
+          <!-- Hinglish Invite Line & Scroll Arrow -->
+          <div class="flex flex-col items-center">
+            <p class="font-serif italic text-[12.5px] sm:text-[13.5px] text-wineDark leading-snug max-w-[270px] hero-text-glow">
+              With your love and blessings, let’s celebrate our wedding together.
+            </p>
+            <a href="#saveDateSection" aria-label="Scroll down" class="mt-1.5 p-1.5 text-wine scroll-arrow">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+                <polyline points="6 14 12 20 18 14" opacity="0.5"></polyline>
+              </svg>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. SAVE THE DATE — PULL TO REVEAL SCROLL -->
+    <section id="saveDateSection" class="px-5 pt-10 pb-12 flex flex-col items-center text-center anim-watch">
+      <div class="reveal-el mb-5">
+        <p class="text-[10px] uppercase tracking-[0.28em] text-goldDark font-semibold">Shubh Din</p>
+        <h2 class="font-serif text-[30px] text-wine font-semibold mt-1">Save the Date</h2>
+        <p id="scrollInstruction" class="text-xs text-ink/75 mt-1">
+          Niche golden tassel ko kheenchein ya tap karein ✨
+        </p>
+      </div>
+
+      <!-- Golden Rod & Scroll -->
+      <div class="reveal-el flex flex-col items-center w-full">
+        <div class="scroll-rod"></div>
+
+        <div id="scrollPaper" class="scroll-paper-wrap">
+          <div class="relative w-full h-[315px] p-4 flex flex-col items-center justify-center">
+            <!-- Gold Inner Border -->
+            <div class="absolute inset-2.5 border border-gold/65 rounded-xl pointer-events-none"></div>
+            <!-- Rose Corners -->
+            <img id="scrollRose1" alt="" class="absolute -top-2 -left-2 w-14 h-14 object-contain pointer-events-none">
+            <img id="scrollRose2" alt="" class="absolute -bottom-2 -right-2 w-14 h-14 object-contain pointer-events-none">
+
+            <div id="scrollGanesh" class="w-11 h-11 mb-1.5"></div>
+            <p class="text-[9.5px] uppercase tracking-[0.26em] text-goldDark font-semibold">Shubh Vivah</p>
+            <p class="font-serif text-[32px] leading-tight text-wine font-bold mt-1">29 January 2027</p>
+            <p class="text-xs font-semibold uppercase tracking-[0.2em] text-wineLight mt-1">Friday · Sundown</p>
+            <div class="w-16 h-[1px] bg-gradient-to-r from-transparent via-gold to-transparent my-3"></div>
+            <p class="text-xs font-medium text-ink">Shubh Lagna (Pheras) at <strong class="text-wine">3:00 PM</strong></p>
+            <p class="text-[11px] text-ink/80 mt-1 max-w-[230px] leading-snug">
+              Rajmahal Resort, Sadaval, Indore–Unhel Bypass Road, Ujjain (M.P.)
+            </p>
+          </div>
+        </div>
+
+        <div class="scroll-bottom-rod"></div>
+
+        <!-- Pullable Hanging Tassel -->
+        <div id="tasselHandle" class="tassel-handle" role="button" tabindex="0" aria-label="Pull or tap tassel to unroll Save the Date">
+          <div class="w-[2px] h-7 bg-gradient-to-b from-goldDark to-gold"></div>
+          <div class="w-4 h-4 rounded-full bg-gradient-to-br from-goldLight via-gold to-goldDark shadow"></div>
+          <div class="w-5 h-9 -mt-1 rounded-b-xl bg-gradient-to-b from-wine via-wineLight to-wineDark border-t-2 border-gold shadow-md"></div>
+          <div id="fingerHint" class="mt-1.5 flex flex-col items-center finger-hint">
+            <span class="text-lg leading-none" aria-hidden="true">👆</span>
+            <span class="text-[10px] uppercase tracking-[0.18em] font-semibold text-wine mt-0.5">Pull / Tap</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- One-line Live Countdown -->
+      <div class="reveal-el mt-6 w-full max-w-[348px] bg-ivory/85 border border-gold/50 rounded-2xl py-3 px-4 shadow-sm">
+        <p class="text-[9.5px] uppercase tracking-[0.24em] text-goldDark font-semibold mb-1">Shaadi mein bache hain</p>
+        <p id="countdownLine" class="font-serif text-[17px] sm:text-[18px] text-wine font-semibold tracking-wide">
+          -- days · -- hrs · -- min · -- sec
+        </p>
+      </div>
+
+      <!-- Add to Calendar Button -->
+      <button id="addCalBtn" type="button" class="reveal-el mt-4 inline-flex items-center gap-2 px-6 py-3 rounded-full bg-wine text-goldLight text-xs font-semibold uppercase tracking-[0.16em] shadow-md border border-gold/60 active:scale-95 transition-transform">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+          <line x1="16" y1="2" x2="16" y2="6"></line>
+          <line x1="8" y1="2" x2="8" y2="6"></line>
+          <line x1="3" y1="10" x2="21" y2="10"></line>
+        </svg>
+        <span>Add to Calendar</span>
+      </button>
+    </section>
+
+    <!-- 4. WEDDING FESTIVITIES — TABBED VERTICAL TIMELINE (28 Thu & 29 Fri) -->
+    <section id="festivitiesSection" class="px-4 pt-8 pb-12 text-center anim-watch">
+      <div class="reveal-el px-1 mb-4">
+        <p class="text-[10px] uppercase tracking-[0.28em] text-goldDark font-semibold">Utsav &amp; Rasmein</p>
+        <h2 class="font-serif text-[30px] text-wine font-semibold mt-1">Wedding Festivities</h2>
+        <p class="text-xs text-ink/75 mt-1 max-w-[310px] mx-auto">
+          Din chunein ya swipe karein — har rasam ka samay, sthaan aur dress code ek nazar mein.
+        </p>
+      </div>
+
+      <div id="dayTabs" class="reveal-el day-tabs" role="tablist" aria-label="Wedding days"></div>
+
+      <div id="timelineViewport" class="reveal-el timeline-viewport" aria-live="polite"></div>
+
+      <!-- Day Arrows & Dots -->
+      <div id="tlNavRow" class="mt-3 flex items-center justify-center gap-4 px-5">
+        <button id="tlPrev" type="button" aria-label="Previous day" class="w-9 h-9 rounded-full bg-ivory border border-gold/60 text-wine flex items-center justify-center shadow-sm active:scale-90 transition-transform">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </button>
+        <div id="tlDots" class="flex items-center gap-1.5"></div>
+        <button id="tlNext" type="button" aria-label="Next day" class="w-9 h-9 rounded-full bg-ivory border border-gold/60 text-wine flex items-center justify-center shadow-sm active:scale-90 transition-transform">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+        </button>
+      </div>
+
+      <p id="tlSwipeHint" class="text-[11px] text-ink/65 mt-2">Swipe days or tap tabs to see more</p>
+      <button id="tlViewAllBtn" type="button" class="tl-view-toggle">View both days</button>
+    </section>
+
+    <!-- 5. OUR STORY — SWIPEABLE 3D PHOTO CAROUSEL -->
+    <section id="storySection" class="pt-8 pb-12 anim-watch">
+      <div class="reveal-el text-center px-5 mb-3">
+        <p class="text-[10px] uppercase tracking-[0.28em] text-goldDark font-semibold">Hamari Kahani</p>
+        <h2 class="font-serif text-[30px] text-wine font-semibold mt-1">Our Story</h2>
+        <p class="text-xs text-ink/75 mt-1">Kuch pyaare pal, ek nayi shuruaat ke naam 💕</p>
+        <button id="storyUploadHint" type="button" class="mt-2.5 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-blush border border-gold/60 text-wine text-[11px] font-semibold shadow-sm active:scale-95 transition-transform">
+          <span>📸 Tap to load your 6 photos</span>
+        </button>
+      </div>
+
+      <div id="storyCarousel" class="carousel-viewport">
+        <div id="storyTrack" class="carousel-track"></div>
+      </div>
+
+      <div class="mt-3 flex items-center justify-center gap-4 px-5">
+        <button id="storyPrev" type="button" aria-label="Previous photo" class="w-9 h-9 rounded-full bg-ivory border border-gold/60 text-wine flex items-center justify-center shadow-sm active:scale-90 transition-transform">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </button>
+        <div id="storyDots" class="flex items-center gap-2"></div>
+        <button id="storyNext" type="button" aria-label="Next photo" class="w-9 h-9 rounded-full bg-ivory border border-gold/60 text-wine flex items-center justify-center shadow-sm active:scale-90 transition-transform">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- 6. GRAND RECEPTION (ASHIRWAD SAMAROH & SWARUCHI BHOJ) -->
+    <section id="receptionSection" class="px-5 pt-8 pb-12 anim-watch">
+      <div id="receptionCard" class="reveal-el relative overflow-hidden rounded-[28px] bg-gradient-to-br from-wineLight via-wine to-wineDark text-goldLight p-7 text-center shadow-xl border border-gold/75">
+        <!-- Inner Gold Frame -->
+        <div class="absolute inset-2.5 rounded-[22px] border border-gold/40 pointer-events-none"></div>
+
+        <!-- Twinkling Sparkles -->
+        <span class="sparkle-dot" style="top:14%; left:16%; animation-delay:0s;"></span>
+        <span class="sparkle-dot" style="top:22%; right:18%; animation-delay:0.8s;"></span>
+        <span class="sparkle-dot" style="bottom:20%; left:22%; animation-delay:1.5s;"></span>
+        <span class="sparkle-dot" style="bottom:28%; right:14%; animation-delay:2.1s;"></span>
+        <span class="sparkle-dot" style="top:52%; left:10%; animation-delay:1.1s;"></span>
+
+        <!-- Blooming Corner Roses -->
+        <img id="recRose1" alt="" class="absolute -top-5 -right-5 w-24 h-24 object-contain pointer-events-none opacity-90">
+        <img id="recRose2" alt="" class="absolute -bottom-5 -left-5 w-24 h-24 object-contain pointer-events-none opacity-90">
+
+        <div class="relative z-10">
+          <p class="text-[10px] uppercase tracking-[0.28em] text-gold font-semibold">Grand Celebration</p>
+          <h2 class="font-serif text-[29px] leading-tight text-goldLight font-bold mt-1.5">Grand Reception</h2>
+          <p class="font-serif italic text-sm text-goldLight/90 mt-1">Ashirwad Samaroh &amp; Swaruchi Bhoj</p>
+
+          <div class="w-20 h-[1px] bg-gradient-to-r from-transparent via-gold to-transparent mx-auto my-4"></div>
+
+          <div class="space-y-2 text-xs text-ivory/95">
+            <p class="font-semibold text-sm text-goldLight">Friday, 29 January 2027</p>
+            <p class="tracking-wider uppercase text-[11px] font-medium text-goldLight/90">11:45 AM – 2:30 PM</p>
+            <p class="text-ivory/90 leading-relaxed max-w-[270px] mx-auto pt-1">
+              Rajmahal Resort, Sadaval,<br>Indore–Unhel Bypass Road, Ujjain
+            </p>
+          </div>
+
+          <div class="mt-5 inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-wineDark/70 border border-gold/50 text-[11px] text-goldLight">
+            <span class="w-2.5 h-2.5 rounded-full bg-gradient-to-tr from-goldDark to-goldLight"></span>
+            <span>Dress Code: Festive Traditional / Formal</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. LOCATION — ILLUSTRATED MAP CARD -->
+    <section id="locationSection" class="px-5 pt-6 pb-12 anim-watch">
+      <div class="reveal-el text-center mb-4">
+        <p class="text-[10px] uppercase tracking-[0.28em] text-goldDark font-semibold">Venue &amp; Directions</p>
+        <h2 class="font-serif text-[30px] text-wine font-semibold mt-1">Wedding Location</h2>
+        <p class="text-xs text-ink/75 mt-1">Map par tap karein seedhe Google Maps kholne ke liye</p>
+      </div>
+
+      <div class="reveal-el rounded-[26px] overflow-hidden bg-ivory border border-gold/65 shadow-lg">
+        <!-- Tappable Illustrated Map -->
+        <a href="https://maps.app.goo.gl/2Y6AfX9F1vvho7gb6" target="_blank" rel="noopener noreferrer" class="block relative h-52 w-full bg-[#f5ebe1] overflow-hidden" aria-label="Open Rajmahal Resort in Google Maps">
+          <svg viewBox="0 0 360 210" class="w-full h-full" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <linearGradient id="mapBg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#f9f1e7"></stop>
+                <stop offset="100%" stop-color="#f2e2da"></stop>
+              </linearGradient>
+            </defs>
+            <rect width="360" height="210" fill="url(#mapBg)"></rect>
+            <!-- Soft Park & River Patches -->
+            <ellipse cx="64" cy="54" rx="44" ry="26" fill="#e6ebd8" opacity="0.85"></ellipse>
+            <ellipse cx="305" cy="158" rx="52" ry="30" fill="#e6ebd8" opacity="0.85"></ellipse>
+            <path d="M-10,165 Q90,140 165,175 T375,155" fill="none" stroke="#d9e7ec" stroke-width="16" stroke-linecap="round" opacity="0.7"></path>
+            <!-- Minor Roads -->
+            <path d="M25,18 L120,200 M160,10 L195,205 M0,95 L360,72" fill="none" stroke="#ffffff" stroke-width="5" opacity="0.8"></path>
+            <!-- Main Indore-Unhel Bypass Road -->
+            <path d="M18,176 C85,155 128,118 190,104 C236,93 266,78 292,56" fill="none" stroke="#ffffff" stroke-width="12" stroke-linecap="round"></path>
+            <path d="M18,176 C85,155 128,118 190,104 C236,93 266,78 292,56" fill="none" stroke="#d4af37" stroke-width="3.5" stroke-linecap="round" class="route-dash"></path>
+            <!-- Start Dot -->
+            <circle cx="26" cy="173" r="6" fill="#6e1f2f" stroke="#fbf7f2" stroke-width="2.5"></circle>
+            <text x="38" y="188" font-family="Montserrat, sans-serif" font-size="9" font-weight="600" fill="#6e1f2f">Ujjain / Indore Rd</text>
+            <!-- Destination Pin -->
+            <g class="map-pin-anim" transform="translate(292, 56)">
+              <ellipse cx="0" cy="4" rx="11" ry="4" fill="rgba(110,31,47,0.22)"></ellipse>
+              <path d="M0,2 C-12,-14 -14,-22 -14,-28 A14,14 0 1,1 14,-28 C14,-22 12,-14 0,2 Z" fill="#6e1f2f" stroke="#f3e09f" stroke-width="2"></path>
+              <circle cx="0" cy="-28" r="5.5" fill="#f3e09f"></circle>
+            </g>
+            <!-- Venue Pill Label -->
+            <rect x="176" y="12" width="104" height="24" rx="12" fill="#6e1f2f" opacity="0.92"></rect>
+            <text x="228" y="27" text-anchor="middle" font-family="Montserrat, sans-serif" font-size="9.5" font-weight="600" fill="#f3e09f">Rajmahal Resort</text>
+          </svg>
+          <span class="absolute bottom-2.5 right-2.5 px-3 py-1 rounded-full bg-ivory/90 border border-gold/60 text-[10px] font-semibold text-wine shadow-sm">
+            Tap to open Maps ↗
+          </span>
+        </a>
+
+        <div class="p-5 text-center">
+          <h3 class="font-serif text-xl font-semibold text-wine">Rajmahal Resort</h3>
+          <p class="text-xs text-ink/80 mt-1 leading-relaxed">
+            Sadaval, Indore–Unhel Bypass Road,<br>Ujjain, Madhya Pradesh
+          </p>
+
+          <div class="mt-4 grid grid-cols-2 gap-3">
+            <a href="https://maps.app.goo.gl/2Y6AfX9F1vvho7gb6" target="_blank" rel="noopener noreferrer" class="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-wine text-goldLight text-xs font-semibold shadow-sm active:scale-95 transition-transform">
+              <span>Get Directions</span>
+            </a>
+            <button id="copyAddrBtn" type="button" class="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-blush border border-gold/60 text-wine text-xs font-semibold active:scale-95 transition-transform">
+              <span>Copy Address</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. CLOSING SECTION -->
+    <section id="closingSection" class="px-6 pt-8 pb-14 text-center anim-watch">
+      <div class="reveal-el flex flex-col items-center">
+        <div id="closingGanesh" class="w-16 h-16 mb-3"></div>
+        <div class="w-20 h-[1px] bg-gradient-to-r from-transparent via-gold to-transparent mb-4"></div>
+        <h2 class="font-serif text-[28px] leading-snug text-wine font-semibold">
+          We can't wait to celebrate with you!
+        </h2>
+        <p class="text-xs text-ink/80 mt-2 max-w-[290px] leading-relaxed">
+          Aapki maujoodgi aur aashirwad hi hamari khushiyon ko poora karenge. Zaroor aaiyega! 🙏
+        </p>
+        <p class="font-serif italic text-lg text-wineDark font-semibold mt-5">
+          With love, the Chauhan Mehta &amp; Jaroli families
+        </p>
+        <p class="text-[10px] uppercase tracking-[0.26em] text-goldDark font-semibold mt-3">
+          #AyushWedsSaloni · 29 Jan 2027
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <!-- =========================================================
+       FLOATING CONTROLS (PHOTOS PICKER + MUSIC PLAY/PAUSE)
+       ========================================================= -->
+  <button id="mediaBtn" type="button" class="float-pill left-4 flex items-center gap-1.5 px-3.5 py-2.5 rounded-full bg-ivory/95 border border-gold/70 text-wine text-[11px] font-semibold shadow-lg active:scale-95">
+    <span>📸</span>
+    <span>Photos</span>
+  </button>
+
+  <button id="musicBtn" type="button" aria-label="Play or pause wedding music" class="float-pill right-4 flex items-center gap-1.5 px-3.5 py-2.5 rounded-full bg-wine text-goldLight border border-gold/70 text-[11px] font-semibold shadow-lg active:scale-95">
+    <span id="musicIcon">🔊</span>
+    <span id="musicLabel">Playing</span>
+  </button>
+
+  <!-- =========================================================
+       PHOTOS, MUSIC & VERCEL ZIP EXPORT MODAL
+       ========================================================= -->
+  <div id="mediaModal" role="dialog" aria-modal="true" aria-label="Load Photos and Music">
+    <div class="w-full max-w-[380px] rounded-3xl bg-ivory border border-gold/75 shadow-2xl p-5 text-left relative max-h-[90svh] overflow-y-auto">
+      <div class="flex items-center justify-between mb-2">
+        <h3 class="font-serif text-xl font-bold text-wine">Photos &amp; Music</h3>
+        <button id="closeMediaModal" type="button" class="w-8 h-8 rounded-full bg-blush text-wine font-bold flex items-center justify-center">✕</button>
+      </div>
+      <p class="text-[11px] text-ink/75 leading-snug mb-3">
+        Select your 6 couple photos (auto-sorted into slots 1–6). Photo #2 is set as the hero arch background—tap any thumbnail to switch.
+      </p>
+
+      <div id="photoPreviewGrid" class="grid grid-cols-3 gap-2 mb-3"></div>
+
+      <label class="block w-full text-center py-2.5 px-4 rounded-xl bg-wine text-goldLight text-xs font-semibold cursor-pointer shadow-sm active:scale-95 transition-transform">
+        <span>Select 6 Couple Photos</span>
+        <input id="photoFileInput" type="file" accept="image/*" multiple="" class="hidden">
+      </label>
+
+      <!-- Hero Photo Blur & Visibility Tuning (hidden automatically in exported guest site) -->
+      <div class="mt-3 p-3 rounded-2xl bg-blush/60 border border-gold/40 space-y-2.5">
+        <div>
+          <div class="flex items-center justify-between text-[10.5px] font-semibold text-wine mb-1">
+            <span>Hero Soft Blur</span>
+            <span id="heroBlurVal">3 / 10</span>
+          </div>
+          <input id="heroBlurSlider" type="range" min="0" max="10" step="1" value="3" class="w-full accent-wine cursor-pointer">
+        </div>
+        <div>
+          <div class="flex items-center justify-between text-[10.5px] font-semibold text-wine mb-1">
+            <span>Hero Photo Visibility</span>
+            <span id="heroOpacityVal">88%</span>
+          </div>
+          <input id="heroOpacitySlider" type="range" min="35" max="100" step="1" value="88" class="w-full accent-wine cursor-pointer">
+        </div>
+      </div>
+
+      <div class="mt-2.5 flex items-center gap-2">
+        <label class="flex-1 text-center py-2.5 px-3 rounded-xl bg-blush border border-gold/60 text-wine text-[11px] font-semibold cursor-pointer active:scale-95 transition-transform truncate">
+          <span id="audioLabelText">🎵 Load Wedding MP3</span>
+          <input id="audioFileInput" type="file" accept="audio/*" class="hidden">
+        </label>
+        <button id="clearMediaBtn" type="button" class="py-2.5 px-3 rounded-xl bg-blushDeep text-wine text-[11px] font-semibold active:scale-95 transition-transform">
+          Reset
+        </button>
+      </div>
+
+      <!-- One-Click Vercel Deployment ZIP Export -->
+      <div class="mt-4 pt-3 border-t border-gold/35">
+        <button id="downloadZipBtn" type="button" class="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-gradient-to-r from-goldDark via-gold to-goldDark text-wineDark text-xs font-bold uppercase tracking-wider shadow-md active:scale-95 transition-transform">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span>Download Vercel ZIP</span>
+        </button>
+        <p id="zipStatusNote" class="text-[10px] text-ink/65 mt-1.5 text-center leading-snug">
+          Bundles guest-ready <code class="font-semibold text-wine">index.html</code>, <code class="font-semibold text-wine">vercel.json</code>, your loaded photos &amp; MP3.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden HTML5 Audio element for local/uploaded MP3 -->
+  <audio id="weddingAudio" loop="" preload="auto"></audio>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // Flipped to true automatically inside exported Vercel index.html
+      const EXPORT_DEPLOYED_MODE = true;
+
+      // Capture clean initial HTML before boot() mutates the DOM, for Vercel ZIP export
+      const PRISTINE_HTML = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+
+      // ---------- DATA DEFINITIONS ----------
+      const WEDDING_TARGET_MS = new Date('2027-01-29T15:00:00+05:30').getTime();
+      const VENUE_ADDRESS = 'Rajmahal Resort, Sadaval, Indore–Unhel Bypass Road, Ujjain, Madhya Pradesh';
+
+      const COUPLE_PHOTOS = [
+        { file: 'PXL_20260322_101442036.TS-000.jpg', caption: 'Pehli mulaqat, aur woh pyaari si muskaan ✨' },
+        { file: 'PXL_20260708_120047800.jpg', caption: 'Kinare ki hawa, aur saath hamara 💕' },
+        { file: 'PXL_20260808_093902294.PORTRAIT.jpg', caption: 'Hamare handsome dulhe raja — Ayush 😎' },
+        { file: 'PXL_20260808_111610085.PORTRAIT~2.jpg', caption: 'Hamari pyaari dulhan — Saloni (Jini) 🌸' },
+        { file: 'PXL_20260808_113642535.TS-001.jpg', caption: 'Har safar aur haseen, jab tum saath ho 🌿' },
+        { file: 'PXL_20261211_190732454.TS-000~3.jpg', caption: 'Sitaaron ke neeche, zindagi bhar ka vaada 💍' }
+      ];
+
+      // Day-grouped schedule for Option 1: Tabbed Vertical Timeline (28 Thu & 29 Fri only)
+      const FESTIVAL_DAYS = [
+        {
+          id: 'day1',
+          tabDate: '28 Thu',
+          dayLabel: 'Day 1',
+          fullDate: 'Thursday, 28 January 2027',
+          tagline: 'Rasmein & Sangeet',
+          events: [
+            { name: 'Chaak', time: '9:00 AM', place: 'Rajmahal Resort / Home', dressLabel: 'Traditional Attire', swatch: 'linear-gradient(135deg, #c9a24b, #f3e09f)', theme: 'chaak' },
+            { name: 'Tilak Chidi', time: '11:00 AM', place: 'Rajmahal Resort / Home', dressLabel: 'Traditional Attire', swatch: 'linear-gradient(135deg, #c9a24b, #f3e09f)', theme: 'tilak' },
+            { name: 'Mayra', time: '1:00 PM', place: 'Rajmahal Resort / Home', dressLabel: 'Traditional Attire', swatch: 'linear-gradient(135deg, #c9a24b, #f3e09f)', theme: 'mayra' },
+            { name: 'Haldi', time: '2:00 PM', place: 'Rajmahal Resort, Ujjain', dressLabel: 'Pastel Colours', swatch: 'linear-gradient(135deg, #f8c8dc, #fdf2b8, #b8e0d2)', theme: 'haldi' },
+            { name: 'DJ Night / Sangeet', time: '7:30 PM', place: 'Rajmahal Resort, Ujjain', dressLabel: 'Blingy Indian or Western Attire', swatch: 'linear-gradient(135deg, #3c1e5a, #d4af37, #e85d9e)', theme: 'sangeet' }
+          ]
+        },
+        {
+          id: 'day2',
+          tabDate: '29 Fri',
+          dayLabel: 'Day 2',
+          fullDate: 'Friday, 29 January 2027',
+          tagline: 'Shubh Vivah',
+          events: [
+            { name: 'Procession – Baraat', time: '9:30 AM', place: 'Rajmahal Resort, Ujjain', dressLabel: 'Festive Traditional / Formal', swatch: 'linear-gradient(135deg, #8f162b, #e5c158)', theme: 'baraat' },
+            { name: 'Reception (Ashirwad Samaroh & Swaruchi Bhoj)', time: '11:45 AM – 2:30 PM', place: 'Rajmahal Resort, Sadaval, Indore–Unhel Bypass Road, Ujjain', dressLabel: 'Festive Traditional / Formal', swatch: 'linear-gradient(135deg, #8f162b, #e5c158)', theme: 'reception', jumpTo: '#receptionCard' },
+            { name: 'Shubh Lagna (Pheras)', time: '3:00 PM (Sundown)', place: 'Rajmahal Resort, Ujjain', dressLabel: 'Festive Traditional / Formal', swatch: 'linear-gradient(135deg, #8f162b, #e5c158)', theme: 'pheras' }
+          ]
+        }
+      ];
+
+      // Runtime photo URLs, raw blobs & cached generated artwork
+      const customPhotoUrls = new Array(COUPLE_PHOTOS.length).fill(null);
+      const customPhotoBlobs = new Array(COUPLE_PHOTOS.length).fill(null);
+      let heroPhotoIndex = 0; // Defaults to Photo #2
+      let heroBlurLevel = 3; // 0 = crisp, 10 = heavy dreamy blur (3 = balanced soft focus)
+      let heroPhotoOpacity = 0.88; // Clear, warm visibility behind names
+      let customAudioUrl = null;
+      let customAudioBlob = null;
+      let storyImgEls = [];
+      let isBookOpened = false;
+      let isScrollUnrolled = false;
+      let isMusicPlaying = false;
+      let usingToneFallback = false;
+      let toneLoop = null;
+      let toneSynth = null;
+      let webAudioCtx = null;
+      let webAudioTimer = null;
+
+      const assetCache = {
+        roseSharp: null,
+        roseSoft: null,
+        marigoldLong: null,
+        marigoldShort: null,
+        fallbackPhotos: []
+      };
+
+      // ---------- UI HELPERS: TOAST & SVG ART ----------
+      function showToast(msg) {
+        const box = document.getElementById('toastBox');
+        if (!box) return;
+        box.textContent = msg;
+        box.classList.add('show');
+        clearTimeout(box._tid);
+        box._tid = setTimeout(() => box.classList.remove('show'), 2500);
+      }
+
+      function getGaneshSVG(color) {
+        const c = color || '#d4af37';
+        return '<svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" class="w-full h-full">'
+          + '<circle cx="50" cy="50" r="46" stroke="' + c + '" stroke-width="1.6" stroke-dasharray="3 3" opacity="0.78"/>'
+          + '<path d="M50 18 C43 18 39 23 39 28 C39 32 43 35 50 35 C57 35 61 32 61 28 C61 23 57 18 50 18 Z" fill="' + c + '" opacity="0.92"/>'
+          + '<path d="M35 37 C22 39 18 50 24 58 C28 63 34 61 36 55" stroke="' + c + '" stroke-width="3.2" stroke-linecap="round"/>'
+          + '<path d="M65 37 C78 39 82 50 76 58 C72 63 66 61 64 55" stroke="' + c + '" stroke-width="3.2" stroke-linecap="round"/>'
+          + '<path d="M50 36 C41 36 37 43 38 51 C39 58 46 61 48 67 C50 73 46 78 40 77 C36 76 35 72 38 70" stroke="' + c + '" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>'
+          + '<path d="M50 36 C59 36 63 43 62 51 C61 57 57 60 54 62" stroke="' + c + '" stroke-width="3.2" stroke-linecap="round"/>'
+          + '<circle cx="45" cy="46" r="2" fill="' + c + '"/>'
+          + '<circle cx="55" cy="46" r="2" fill="' + c + '"/>'
+          + '<path d="M47 39 L50 43 L53 39" stroke="' + c + '" stroke-width="2" stroke-linecap="round"/>'
+          + '<path d="M34 84 Q50 90 66 84" stroke="' + c + '" stroke-width="2.2" stroke-linecap="round"/>'
+          + '</svg>';
+      }
+
+      function getFunctionIcon(theme) {
+        const c = '#6e1f2f';
+        const g = '#d4af37';
+        const icons = {
+          chaak: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M8 8c-1.5-2-3-2.5-4-2M16 8c1.5-2 3-2.5 4-2M12 7V4" stroke="#4a7c59" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="15" r="5.5" fill="' + c + '"/><rect x="9" y="8" width="6" height="2.5" rx="1" fill="' + g + '"/></svg>',
+          tilak: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 4c2.4 5 2.4 11 0 16-2.4-5-2.4-11 0-16z" fill="' + c + '"/><circle cx="12" cy="13" r="2.2" fill="' + g + '"/></svg>',
+          mayra: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="' + c + '" stroke-width="1.8"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M12 10v10M4 14h16" stroke="' + g + '"/><path d="M12 10C10 6 7 6 7 8s2.5 2 5 2zm0 0c2-4 5-4 5-2s-2.5 2-5 2z"/></svg>',
+          haldi: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="7.5" fill="#f5b726"/><circle cx="12" cy="12" r="4.5" fill="#e67e22"/><circle cx="12" cy="12" r="2" fill="#fff3c4"/></svg>',
+          sangeet: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="' + c + '" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2.5" fill="' + g + '"/><circle cx="17" cy="16" r="2.5" fill="' + g + '"/></svg>',
+          baraat: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="12" rx="8" ry="5.5" fill="' + c + '"/><path d="M7 7.5l3 9M17 7.5l-3 9M12 6.5v11" stroke="' + g + '" stroke-width="1.6"/></svg>',
+          reception: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="' + c + '" stroke-width="1.6" stroke-linecap="round"><path d="M5 14a7 7 0 0 1 14 0" fill="' + g + '" fill-opacity="0.28"/><path d="M3 16.5h18" stroke="' + c + '" stroke-width="1.8"/><circle cx="12" cy="5.5" r="1.4" fill="' + g + '" stroke="none"/><path d="M9 19.5h6" stroke="' + g + '"/></svg>',
+          pheras: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 3c4 4.2 5.5 7.5 3.5 11.2C14.2 16.5 10 17 8.5 14.5 6.8 11.5 8.2 7.5 12 3z" fill="#e67e22"/><path d="M12 8.5c2 2.2 2.4 4.2 1 6-1.2 1.4-3 1-3.3-.6-.3-1.4.4-3.3 2.3-5.4z" fill="#f9d46b"/><rect x="5" y="18" width="14" height="2.6" rx="1.3" fill="' + c + '"/></svg>'
+        };
+        return icons[theme] || icons.pheras;
+      }
+
+      // ---------- PRE-RENDERED CANVAS ARTWORK (ROSES, MARIGOLDS, FALLBACKS) ----------
+      function createRoseDataURL(size, softBlur) {
+        const c = document.createElement('canvas');
+        c.width = size;
+        c.height = size;
+        const ctx = c.getContext('2d');
+        const cx = size / 2;
+        const cy = size / 2;
+
+        // Soft sage leaves behind petals
+        [-0.65, 1.25, 2.95, 4.45].forEach((a) => {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(a);
+          const lg = ctx.createLinearGradient(0, 0, size * 0.44, 0);
+          lg.addColorStop(0, '#3e5e46');
+          lg.addColorStop(1, '#789d7a');
+          ctx.fillStyle = lg;
+          ctx.beginPath();
+          ctx.ellipse(size * 0.27, 0, size * 0.19, size * 0.09, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
+
+        // Layered 3D-shaded rose petals
+        const rings = [
+          { n: 7, r: size * 0.24, pr: size * 0.18, c1: '#7d2034', c2: '#b84b61' },
+          { n: 6, r: size * 0.16, pr: size * 0.145, c1: '#9d3249', c2: '#e28ea0' },
+          { n: 5, r: size * 0.09, pr: size * 0.11, c1: '#be4e66', c2: '#f3bac6' },
+          { n: 4, r: size * 0.04, pr: size * 0.075, c1: '#d96e84', c2: '#fbdbe1' }
+        ];
+        rings.forEach((ring, ri) => {
+          for (let i = 0; i < ring.n; i++) {
+            const ang = (i / ring.n) * Math.PI * 2 + ri * 0.55;
+            const px = cx + Math.cos(ang) * ring.r;
+            const py = cy + Math.sin(ang) * ring.r;
+            const g = ctx.createRadialGradient(px - ring.pr * 0.25, py - ring.pr * 0.25, 2, px, py, ring.pr);
+            g.addColorStop(0, ring.c2);
+            g.addColorStop(1, ring.c1);
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(px, py, ring.pr, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        });
+
+        // Warm champagne gold core
+        const cg = ctx.createRadialGradient(cx, cy, 1, cx, cy, size * 0.045);
+        cg.addColorStop(0, '#fff2c2');
+        cg.addColorStop(1, '#c9a24b');
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.arc(cx, cy, size * 0.045, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (!softBlur) {
+          return c.toDataURL('image/png');
+        }
+
+        // Cross-browser two-pass downsample/upsample soft blur (works cleanly on iOS Safari)
+        const s1 = document.createElement('canvas');
+        s1.width = 28; s1.height = 28;
+        s1.getContext('2d').drawImage(c, 0, 0, s1.width, s1.height);
+        const s2 = document.createElement('canvas');
+        s2.width = size; s2.height = size;
+        const s2Ctx = s2.getContext('2d');
+        s2Ctx.imageSmoothingEnabled = true;
+        s2Ctx.imageSmoothingQuality = 'high';
+        s2Ctx.drawImage(s1, 0, 0, s2.width, s2.height);
+        return s2.toDataURL('image/png');
+      }
+
+      function createMarigoldStrandURL(count) {
+        const w = 44;
+        const h = count * 30 + 26;
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        ctx.strokeStyle = '#6c8c58';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(w / 2, 0);
+        ctx.lineTo(w / 2, h - 10);
+        ctx.stroke();
+
+        for (let i = 0; i < count; i++) {
+          const y = 16 + i * 28;
+          const isOrange = i % 2 === 0;
+          const r = 11.5;
+          const g = ctx.createRadialGradient(w / 2 - 3, y - 3, 2, w / 2, y, r);
+          g.addColorStop(0, isOrange ? '#ffbe42' : '#ffe26a');
+          g.addColorStop(1, isOrange ? '#d96514' : '#e5a312');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(w / 2, y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#8b1e34';
+        ctx.beginPath();
+        ctx.arc(w / 2, h - 10, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        return c.toDataURL('image/png');
+      }
+
+      function createFallbackPhotoURL(idx) {
+        const w = 360;
+        const h = 480;
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        const palettes = [
+          ['#8c2b3e', '#d4af37', 'Ayush & Saloni'],
+          ['#5c1c2c', '#e6b8a2', 'By the Waters'],
+          ['#6e1f2f', '#c9a24b', 'Ayush'],
+          ['#7a2639', '#eab6b6', 'Saloni (Jini)'],
+          ['#4f202c', '#d8ba7d', 'Together Forever'],
+          ['#3a1420', '#f3e09f', 'Under the Lights']
+        ];
+        const [bg1, bg2, label] = palettes[idx % palettes.length];
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, bg1);
+        grad.addColorStop(1, bg2);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        // Soft decorative bokeh circles
+        for (let i = 0; i < 8; i++) {
+          ctx.fillStyle = 'rgba(255, 248, 232, 0.14)';
+          ctx.beginPath();
+          ctx.arc(((i * 89 + idx * 31) % w), ((i * 113 + idx * 43) % h), 36 + (i % 3) * 24, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Gold arch outline
+        ctx.strokeStyle = 'rgba(243, 224, 159, 0.65)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(18, 18, w - 36, h - 36);
+
+        ctx.fillStyle = '#fbf7f2';
+        ctx.textAlign = 'center';
+        ctx.font = '600 18px Georgia, serif';
+        ctx.fillText('Photo #' + (idx + 1), w / 2, h / 2 - 14);
+        ctx.font = 'italic 22px Georgia, serif';
+        ctx.fillText(label, w / 2, h / 2 + 18);
+        ctx.font = '500 11px sans-serif';
+        ctx.fillStyle = 'rgba(251, 247, 242, 0.85)';
+        ctx.fillText('Tap "Photos" to load your picture', w / 2, h / 2 + 52);
+        return c.toDataURL('image/jpeg', 0.84);
+      }
+
+      // Cross-browser two-pass offscreen blur for Hero Arch background (works reliably on iOS Safari)
+      function renderHeroBlurredPhoto(srcUrl) {
+        const heroEl = document.getElementById('heroBgPhoto');
+        if (!heroEl || !srcUrl) return;
+
+        heroEl.style.opacity = String(heroPhotoOpacity);
+
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          try {
+            const natW = img.naturalWidth || 400;
+            const natH = img.naturalHeight || 540;
+            const outW = 540;
+            const outH = Math.max(260, Math.round((natH / natW) * outW));
+
+            const out = document.createElement('canvas');
+            out.width = outW;
+            out.height = outH;
+            const outCtx = out.getContext('2d');
+            outCtx.imageSmoothingEnabled = true;
+            outCtx.imageSmoothingQuality = 'high';
+
+            if (heroBlurLevel <= 0) {
+              // Crisp photo with zero blur
+              outCtx.drawImage(img, 0, 0, outW, outH);
+            } else {
+              // Gentle two-pass soft bokeh (level 3 => ~160px -> ~264px -> 540px, keeping faces recognizable)
+              const p1W = Math.max(54, Math.round(280 / (1 + heroBlurLevel * 0.25)));
+              const p1H = Math.max(36, Math.round((natH / natW) * p1W));
+              const p1 = document.createElement('canvas');
+              p1.width = p1W;
+              p1.height = p1H;
+              p1.getContext('2d').drawImage(img, 0, 0, p1W, p1H);
+
+              const p2W = Math.min(outW, Math.round(p1W * 1.65));
+              const p2H = Math.max(64, Math.round((natH / natW) * p2W));
+              const p2 = document.createElement('canvas');
+              p2.width = p2W;
+              p2.height = p2H;
+              const p2Ctx = p2.getContext('2d');
+              p2Ctx.imageSmoothingEnabled = true;
+              p2Ctx.imageSmoothingQuality = 'high';
+              p2Ctx.drawImage(p1, 0, 0, p2W, p2H);
+
+              outCtx.drawImage(p2, 0, 0, outW, outH);
+            }
+
+            heroEl.style.filter = 'none';
+            heroEl.src = out.toDataURL('image/jpeg', 0.88);
+          } catch (err) {
+            // Fallback if canvas is tainted
+            heroEl.style.filter = heroBlurLevel > 0 ? 'blur(' + Math.round(heroBlurLevel * 1.4) + 'px)' : 'none';
+            heroEl.src = srcUrl;
+          }
+        };
+        img.onerror = () => {
+          const fallbackSrc = assetCache.fallbackPhotos[heroPhotoIndex] || assetCache.fallbackPhotos[1];
+          if (fallbackSrc) {
+            heroEl.style.filter = 'none';
+            heroEl.src = fallbackSrc;
+          }
+        };
+        img.src = srcUrl;
+      }
+
+      // ---------- PETAL & CONFETTI CANVAS ENGINE ----------
+      const petalCanvas = document.getElementById('petalCanvas');
+      const pCtx = petalCanvas.getContext('2d');
+      const petals = [];
+      let petalAnimId = null;
+
+      function resizePetalCanvas() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        petalCanvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+        petalCanvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+        pCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      function spawnPetals(count, burst) {
+        const colors = ['#c4455d', '#e58ea0', '#f4c2cc', '#d4af37', '#f6e7be'];
+        const n = count || 28;
+        for (let i = 0; i < n; i++) {
+          petals.push({
+            x: burst ? window.innerWidth * (0.25 + Math.random() * 0.5) : Math.random() * window.innerWidth,
+            y: burst ? window.innerHeight * 0.44 : -20 - Math.random() * 140,
+            vx: burst ? (Math.random() - 0.5) * 6.8 : (Math.random() - 0.5) * 1.4,
+            vy: burst ? -Math.random() * 5.6 - 1.4 : 1.1 + Math.random() * 1.9,
+            size: 6 + Math.random() * 6.5,
+            rot: Math.random() * Math.PI * 2,
+            vrot: (Math.random() - 0.5) * 0.1,
+            color: colors[i % colors.length],
+            isConfetti: !!burst && (i % 3 === 0),
+            gravity: burst ? 0.14 : 0.012
+          });
+        }
+        if (!petalAnimId) animatePetals();
+      }
+
+      function animatePetals() {
+        pCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+        for (let i = petals.length - 1; i >= 0; i--) {
+          const p = petals[i];
+          p.vy += p.gravity;
+          p.x += p.vx + Math.sin(p.rot) * 0.45;
+          p.y += p.vy;
+          p.rot += p.vrot;
+          if (p.y > window.innerHeight + 36) {
+            petals.splice(i, 1);
+            continue;
+          }
+          pCtx.save();
+          pCtx.translate(p.x, p.y);
+          pCtx.rotate(p.rot);
+          pCtx.fillStyle = p.color;
+          pCtx.globalAlpha = 0.88;
+          if (p.isConfetti) {
+            pCtx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size * 0.5);
+          } else {
+            pCtx.beginPath();
+            pCtx.ellipse(0, 0, p.size, p.size * 0.56, 0, 0, Math.PI * 2);
+            pCtx.fill();
+          }
+          pCtx.restore();
+        }
+        if (petals.length > 0) {
+          petalAnimId = requestAnimationFrame(animatePetals);
+        } else {
+          petalAnimId = null;
+        }
+      }
+
+      // ---------- LIGHTWEIGHT INDEXEDDB PERSISTENCE ----------
+      function openMediaDB() {
+        return new Promise((resolve, reject) => {
+          try {
+            if (!window.indexedDB) { reject(new Error('No IDB')); return; }
+            const req = indexedDB.open('ayushSaloniMediaDB', 1);
+            req.onupgradeneeded = () => {
+              const db = req.result;
+              if (!db.objectStoreNames.contains('media')) {
+                db.createObjectStore('media');
+              }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error('IDB error'));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+
+      async function saveMediaBlob(key, blob) {
+        try {
+          const db = await openMediaDB();
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction('media', 'readwrite');
+            tx.objectStore('media').put(blob, key);
+            tx.oncomplete = resolve;
+            tx.onerror = () => reject(tx.error);
+          });
+        } catch (e) {
+          // Safe fallback: session-only memory
+        }
+      }
+
+      async function loadSavedMediaDB() {
+        try {
+          const db = await openMediaDB();
+          await new Promise((resolve) => {
+            const tx = db.transaction('media', 'readonly');
+            const store = tx.objectStore('media');
+            const keys = ['photo_0', 'photo_1', 'photo_2', 'photo_3', 'photo_4', 'photo_5', 'audio_main'];
+            let pending = keys.length;
+            keys.forEach((k) => {
+              const g = store.get(k);
+              g.onsuccess = () => {
+                if (g.result instanceof Blob) {
+                  if (k.startsWith('photo_')) {
+                    const idx = parseInt(k.split('_')[1], 10);
+                    if (!isNaN(idx) && idx >= 0 && idx < COUPLE_PHOTOS.length) {
+                      customPhotoBlobs[idx] = g.result;
+                      customPhotoUrls[idx] = URL.createObjectURL(g.result);
+                    }
+                  } else if (k === 'audio_main') {
+                    customAudioBlob = g.result;
+                    customAudioUrl = URL.createObjectURL(g.result);
+                  }
+                }
+                if (--pending === 0) resolve();
+              };
+              g.onerror = () => {
+                if (--pending === 0) resolve();
+              };
+            });
+          });
+        } catch (e) {
+          // Ignore IDB restrictions inside sandboxed iframes
+        }
+      }
+
+      async function clearSavedMediaDB() {
+        try {
+          const db = await openMediaDB();
+          await new Promise((resolve) => {
+            const tx = db.transaction('media', 'readwrite');
+            tx.objectStore('media').clear();
+            tx.oncomplete = tx.onerror = resolve;
+          });
+        } catch (e) {}
+      }
+
+      // ---------- AUDIO PLAYER (MP3 + FADE-IN + TONE.JS/WEB AUDIO FALLBACK) ----------
+      function updateMusicUI() {
+        const icon = document.getElementById('musicIcon');
+        const label = document.getElementById('musicLabel');
+        if (icon) icon.textContent = isMusicPlaying ? '🔊' : '🔇';
+        if (label) label.textContent = isMusicPlaying ? 'Playing' : 'Paused';
+      }
+
+      function stopFallbackSynth() {
+        if (toneLoop) {
+          try { toneLoop.stop(); toneLoop.dispose(); } catch (e) {}
+          toneLoop = null;
+        }
+        if (toneSynth) {
+          try { toneSynth.dispose(); } catch (e) {}
+          toneSynth = null;
+        }
+        if (webAudioTimer) {
+          clearInterval(webAudioTimer);
+          webAudioTimer = null;
+        }
+        usingToneFallback = false;
+      }
+
+      function startFallbackMelody() {
+        stopFallbackSynth();
+        usingToneFallback = true;
+        // Try Tone.js first, else lightweight Web Audio sine chime
+        if (typeof Tone !== 'undefined') {
+          try {
+            Tone.start().then(() => {
+              if (!isMusicPlaying) return;
+              toneSynth = new Tone.PolySynth(Tone.Synth, {
+                oscillator: { type: 'sine' },
+                envelope: { attack: 0.4, decay: 0.6, sustain: 0.3, release: 1.8 }
+              }).toDestination();
+              toneSynth.volume.value = -20;
+              const notes = ['C4', 'D4', 'E4', 'G4', 'A4', 'G4', 'E4', 'D4'];
+              let idx = 0;
+              toneLoop = new Tone.Loop((time) => {
+                if (toneSynth && isMusicPlaying) {
+                  toneSynth.triggerAttackRelease(notes[idx % notes.length], '2n', time);
+                  idx++;
+                }
+              }, '1n');
+              toneLoop.start(0);
+              if (Tone.Transport.state !== 'started') Tone.Transport.start();
+            }).catch(() => startSimpleWebAudio());
+            return;
+          } catch (e) {}
+        }
+        startSimpleWebAudio();
+      }
+
+      function startSimpleWebAudio() {
+        try {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return;
+          if (!webAudioCtx) webAudioCtx = new AC();
+          if (webAudioCtx.state === 'suspended') webAudioCtx.resume();
+          const notes = [261.63, 293.66, 329.63, 392.0, 440.0, 392.0, 329.63, 293.66];
+          let idx = 0;
+          const playOnce = () => {
+            if (!isMusicPlaying || !webAudioCtx) return;
+            const osc = webAudioCtx.createOscillator();
+            const gain = webAudioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = notes[idx % notes.length];
+            idx++;
+            const t = webAudioCtx.currentTime;
+            gain.gain.setValueAtTime(0.001, t);
+            gain.gain.exponentialRampToValueAtTime(0.045, t + 0.35);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 1.8);
+            osc.connect(gain).connect(webAudioCtx.destination);
+            osc.start(t);
+            osc.stop(t + 1.85);
+          };
+          playOnce();
+          webAudioTimer = setInterval(playOnce, 1750);
+        } catch (e) {}
+      }
+
+      function fadeInAudioEl(audioEl) {
+        audioEl.volume = 0.01;
+        let step = 0;
+        const maxSteps = 22;
+        const targetVol = 0.42;
+        const iv = setInterval(() => {
+          step++;
+          if (!isMusicPlaying || step > maxSteps) {
+            clearInterval(iv);
+            return;
+          }
+          audioEl.volume = Math.min(targetVol, (step / maxSteps) * targetVol);
+        }, 100);
+      }
+
+      function startMusic() {
+        const audioEl = document.getElementById('weddingAudio');
+        isMusicPlaying = true;
+        updateMusicUI();
+
+        const targetSrc = customAudioUrl || (EXPORT_DEPLOYED_MODE ? 'wedding-music.mp3' : '');
+        if (!targetSrc) {
+          startFallbackMelody();
+          return;
+        }
+        if (audioEl.getAttribute('data-loaded-src') !== targetSrc) {
+          audioEl.src = targetSrc;
+          audioEl.setAttribute('data-loaded-src', targetSrc);
+        }
+        stopFallbackSynth();
+        const playPromise = audioEl.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise.then(() => fadeInAudioEl(audioEl)).catch(() => startFallbackMelody());
+        } else {
+          fadeInAudioEl(audioEl);
+        }
+      }
+
+      function toggleMusic() {
+        const audioEl = document.getElementById('weddingAudio');
+        if (isMusicPlaying) {
+          isMusicPlaying = false;
+          audioEl.pause();
+          stopFallbackSynth();
+          updateMusicUI();
+        } else {
+          startMusic();
+        }
+      }
+
+      // ---------- PHOTOS PREVIEW GRID & VERCEL ZIP EXPORT ----------
+      function getPhotoDisplayUrl(idx) {
+        if (customPhotoUrls[idx]) return customPhotoUrls[idx];
+        if (EXPORT_DEPLOYED_MODE) return COUPLE_PHOTOS[idx].file;
+        return assetCache.fallbackPhotos[idx] || '';
+      }
+
+      function renderPhotoPreviewGrid() {
+        const grid = document.getElementById('photoPreviewGrid');
+        const hintBtn = document.getElementById('storyUploadHint');
+        const zipNote = document.getElementById('zipStatusNote');
+        if (!grid) return;
+
+        let loadedCount = 0;
+        grid.innerHTML = '';
+
+        COUPLE_PHOTOS.forEach((p, idx) => {
+          const isLoaded = !!customPhotoUrls[idx];
+          if (isLoaded) loadedCount++;
+          const isHero = idx === heroPhotoIndex;
+
+          const tile = document.createElement('button');
+          tile.type = 'button';
+          tile.className = 'relative aspect-[3/4] rounded-xl overflow-hidden border-2 transition-transform active:scale-95 '
+            + (isHero ? 'border-gold shadow-md' : 'border-gold/30');
+          tile.innerHTML = '<img src="' + getPhotoDisplayUrl(idx) + '" alt="Photo ' + (idx + 1) + '" class="w-full h-full object-cover" />'
+            + '<span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-wineDark/80 text-[9px] font-bold text-goldLight">'
+            + (isHero ? 'Hero' : '#' + (idx + 1))
+            + '</span>'
+            + (isLoaded ? '<span class="absolute bottom-1 right-1 w-4 h-4 rounded-full bg-green-600 text-white text-[9px] flex items-center justify-center">✓</span>' : '');
+          tile.addEventListener('click', () => {
+            heroPhotoIndex = idx;
+            renderHeroBlurredPhoto(getPhotoDisplayUrl(heroPhotoIndex));
+            renderPhotoPreviewGrid();
+            showToast('Photo #' + (idx + 1) + ' set as Hero background!');
+          });
+          grid.appendChild(tile);
+        });
+
+        if ((EXPORT_DEPLOYED_MODE || loadedCount > 0) && hintBtn) {
+          hintBtn.classList.add('hidden');
+        } else if (hintBtn) {
+          hintBtn.classList.remove('hidden');
+        }
+
+        if (zipNote) {
+          const audioStatus = customAudioBlob ? 'MP3 ready' : 'no MP3 selected yet';
+          zipNote.innerHTML = 'Ready to bundle: <strong class="text-wine">' + loadedCount + '/6 photos</strong> &amp; <strong class="text-wine">' + audioStatus + '</strong> + guest-ready <code class="font-semibold text-wine">index.html</code>.';
+        }
+      }
+
+      async function exportVercelZip(triggerBtn) {
+        const btn = triggerBtn || document.getElementById('downloadZipBtn');
+        if (typeof JSZip === 'undefined') {
+          showToast('ZIP library still loading — please try again');
+          return;
+        }
+        const originalHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<span>Building ZIP...</span>';
+
+        try {
+          const zip = new JSZip();
+          const deployedHtml = PRISTINE_HTML
+            .replace(/^(\s*)const EXPORT_DEPLOYED_MODE = false;/m, '$1const EXPORT_DEPLOYED_MODE = true;')
+            .replace(/^(\s*)let heroPhotoIndex = \d+;/m, '$1let heroPhotoIndex = ' + heroPhotoIndex + ';')
+            .replace(/^(\s*)let heroBlurLevel = \d+;/m, '$1let heroBlurLevel = ' + heroBlurLevel + ';')
+            .replace(/^(\s*)let heroPhotoOpacity = [\d.]+;/m, '$1let heroPhotoOpacity = ' + heroPhotoOpacity + ';');
+
+          zip.file('index.html', deployedHtml);
+
+          const vercelConfig = {
+            cleanUrls: true,
+            headers: [
+              {
+                source: '/(.*)\\.(jpg|jpeg|png|mp3)',
+                headers: [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }]
+              }
+            ]
+          };
+          zip.file('vercel.json', JSON.stringify(vercelConfig, null, 2));
+
+          let bundledPhotos = 0;
+          for (let i = 0; i < COUPLE_PHOTOS.length; i++) {
+            if (customPhotoBlobs[i]) {
+              zip.file(COUPLE_PHOTOS[i].file, customPhotoBlobs[i]);
+              bundledPhotos++;
+            }
+          }
+          if (customAudioBlob) {
+            zip.file('wedding-music.mp3', customAudioBlob);
+          }
+
+          const readme = [
+            'Ayush & Saloni Wedding Invitation — Vercel Deployment Package',
+            '=============================================================',
+            '',
+            'Bundled photos: ' + bundledPhotos + ' / ' + COUPLE_PHOTOS.length,
+            'Bundled music:  ' + (customAudioBlob ? 'Yes (wedding-music.mp3)' : 'No (add wedding-music.mp3 to this folder if desired)'),
+            '',
+            'How to deploy on Vercel:',
+            '1. Unzip this folder on your computer.',
+            '2. If any photos or wedding-music.mp3 were not bundled, place them in this same folder.',
+            '3. Deploy via Vercel CLI (`npx vercel --prod`) or push to GitHub and import at vercel.com.'
+          ].join('\n');
+          zip.file('README.txt', readme);
+
+          const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+          const url = URL.createObjectURL(zipBlob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'ayush-weds-saloni-vercel.zip';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+          showToast('Vercel ZIP download ho gaya! 🎉');
+        } catch (err) {
+          showToast('Could not build ZIP — please try again');
+        } finally {
+          btn.disabled = false;
+          btn.innerHTML = originalHtml;
+        }
+      }
+
+      function initMediaPicker() {
+        const modal = document.getElementById('mediaModal');
+        const mediaBtn = document.getElementById('mediaBtn');
+        const storyHint = document.getElementById('storyUploadHint');
+        const closeBtn = document.getElementById('closeMediaModal');
+        const photoInput = document.getElementById('photoFileInput');
+        const audioInput = document.getElementById('audioFileInput');
+        const audioLabel = document.getElementById('audioLabelText');
+        const clearBtn = document.getElementById('clearMediaBtn');
+        const zipBtn = document.getElementById('downloadZipBtn');
+        const quickZipBtn = document.getElementById('quickZipBtn');
+        const blurSlider = document.getElementById('heroBlurSlider');
+        const blurVal = document.getElementById('heroBlurVal');
+        const opacitySlider = document.getElementById('heroOpacitySlider');
+        const opacityVal = document.getElementById('heroOpacityVal');
+
+        if (EXPORT_DEPLOYED_MODE) {
+          if (mediaBtn) mediaBtn.style.display = 'none';
+          if (storyHint) storyHint.style.display = 'none';
+          if (quickZipBtn) quickZipBtn.style.display = 'none';
+          return;
+        }
+
+        if (blurSlider && blurVal) {
+          blurSlider.value = String(heroBlurLevel);
+          blurVal.textContent = heroBlurLevel + ' / 10';
+          blurSlider.addEventListener('input', () => {
+            heroBlurLevel = parseInt(blurSlider.value, 10) || 0;
+            blurVal.textContent = heroBlurLevel + ' / 10';
+            try { localStorage.setItem('heroBlurLevel', String(heroBlurLevel)); } catch (e) {}
+            renderHeroBlurredPhoto(getPhotoDisplayUrl(heroPhotoIndex));
+          });
+        }
+
+        if (opacitySlider && opacityVal) {
+          const pct = Math.round(heroPhotoOpacity * 100);
+          opacitySlider.value = String(pct);
+          opacityVal.textContent = pct + '%';
+          opacitySlider.addEventListener('input', () => {
+            const val = Math.max(35, Math.min(100, parseInt(opacitySlider.value, 10) || 88));
+            heroPhotoOpacity = val / 100;
+            opacityVal.textContent = val + '%';
+            const heroEl = document.getElementById('heroBgPhoto');
+            if (heroEl) heroEl.style.opacity = String(heroPhotoOpacity);
+            try { localStorage.setItem('heroPhotoOpacity', String(heroPhotoOpacity)); } catch (e) {}
+          });
+        }
+
+        const openModal = () => {
+          renderPhotoPreviewGrid();
+          modal.classList.add('open');
+        };
+        const closeModal = () => modal.classList.remove('open');
+
+        mediaBtn.addEventListener('click', openModal);
+        storyHint.addEventListener('click', openModal);
+        closeBtn.addEventListener('click', closeModal);
+        if (zipBtn) zipBtn.addEventListener('click', () => exportVercelZip(zipBtn));
+        if (quickZipBtn) quickZipBtn.addEventListener('click', () => exportVercelZip(quickZipBtn));
+        modal.addEventListener('click', (e) => {
+          if (e.target === modal) closeModal();
+        });
+
+        photoInput.addEventListener('change', async (e) => {
+          const files = Array.from(e.target.files || []);
+          if (!files.length) return;
+          files.sort((a, b) => a.name.localeCompare(b.name));
+          const count = Math.min(files.length, COUPLE_PHOTOS.length);
+          for (let i = 0; i < count; i++) {
+            const file = files[i];
+            const objUrl = URL.createObjectURL(file);
+            customPhotoBlobs[i] = file;
+            customPhotoUrls[i] = objUrl;
+            await saveMediaBlob('photo_' + i, file);
+            if (storyImgEls[i]) {
+              storyImgEls[i].src = objUrl;
+            }
+          }
+          renderHeroBlurredPhoto(getPhotoDisplayUrl(heroPhotoIndex));
+          renderPhotoPreviewGrid();
+          showToast(count + ' photos loaded! 💕');
+          photoInput.value = '';
+        });
+
+        audioInput.addEventListener('change', async (e) => {
+          const file = (e.target.files || [])[0];
+          if (!file) return;
+          customAudioBlob = file;
+          customAudioUrl = URL.createObjectURL(file);
+          await saveMediaBlob('audio_main', file);
+          audioLabel.textContent = '🎵 ' + file.name.slice(0, 18);
+          renderPhotoPreviewGrid();
+          if (isBookOpened) startMusic();
+          showToast('Wedding music loaded! 🎵');
+          audioInput.value = '';
+        });
+
+        clearBtn.addEventListener('click', async () => {
+          await clearSavedMediaDB();
+          for (let i = 0; i < COUPLE_PHOTOS.length; i++) {
+            customPhotoBlobs[i] = null;
+            customPhotoUrls[i] = null;
+            if (storyImgEls[i]) {
+              storyImgEls[i].src = assetCache.fallbackPhotos[i];
+            }
+          }
+          customAudioBlob = null;
+          customAudioUrl = null;
+          audioLabel.textContent = '🎵 Load Wedding MP3';
+          heroPhotoIndex = 1;
+          renderHeroBlurredPhoto(getPhotoDisplayUrl(heroPhotoIndex));
+          renderPhotoPreviewGrid();
+          if (isMusicPlaying) startFallbackMelody();
+          showToast('Media reset to defaults');
+        });
+
+        if (customAudioBlob) {
+          audioLabel.textContent = '🎵 Saved MP3 loaded';
+        }
+      }
+
+      // ---------- HERO TYPED NAMES ----------
+      function typeTextLetters(el, text, startDelay) {
+        if (!el) return;
+        el.innerHTML = '';
+        Array.from(text).forEach((ch, idx) => {
+          const span = document.createElement('span');
+          span.className = 'typed-char';
+          span.textContent = ch === ' ' ? '\u00A0' : ch;
+          el.appendChild(span);
+          setTimeout(() => span.classList.add('show'), startDelay + idx * 72);
+        });
+      }
+
+      // ---------- SAVE THE DATE PULL-TO-REVEAL & COUNTDOWN ----------
+      function initSaveTheDate() {
+        const scrollPaper = document.getElementById('scrollPaper');
+        const tassel = document.getElementById('tasselHandle');
+        const hint = document.getElementById('fingerHint');
+        const instruction = document.getElementById('scrollInstruction');
+        const addCalBtn = document.getElementById('addCalBtn');
+
+        function setScrollState(open) {
+          if (open && !isScrollUnrolled) {
+            isScrollUnrolled = true;
+            scrollPaper.classList.add('unrolled');
+            hint.style.display = 'none';
+            instruction.textContent = 'Shubh muhurat aapka intezaar kar raha hai ✨';
+            spawnPetals(42, true);
+          } else if (!open && isScrollUnrolled) {
+            isScrollUnrolled = false;
+            scrollPaper.classList.remove('unrolled');
+            hint.style.display = 'flex';
+            instruction.textContent = 'Niche golden tassel ko kheenchein ya tap karein ✨';
+          }
+        }
+
+        let dragStartY = null;
+        tassel.addEventListener('pointerdown', (e) => { dragStartY = e.clientY; });
+        tassel.addEventListener('pointermove', (e) => {
+          if (dragStartY !== null && !isScrollUnrolled && e.clientY - dragStartY > 24) {
+            setScrollState(true);
+            dragStartY = null;
+          }
+        });
+        tassel.addEventListener('pointerup', () => { dragStartY = null; });
+        tassel.addEventListener('click', () => setScrollState(!isScrollUnrolled));
+        tassel.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setScrollState(!isScrollUnrolled);
+          }
+        });
+
+        // One-line live countdown
+        const cdEl = document.getElementById('countdownLine');
+        function updateCountdown() {
+          const diff = WEDDING_TARGET_MS - Date.now();
+          if (diff <= 0) {
+            cdEl.textContent = 'Aaj hai Shubh Vivah! 🎉';
+            return;
+          }
+          const d = Math.floor(diff / 86400000);
+          const h = Math.floor((diff % 86400000) / 3600000);
+          const m = Math.floor((diff % 3600000) / 60000);
+          const s = Math.floor((diff % 60000) / 1000);
+          cdEl.textContent = d + ' days · ' + String(h).padStart(2, '0') + ' hrs · ' + String(m).padStart(2, '0') + ' min · ' + String(s).padStart(2, '0') + ' sec';
+        }
+        updateCountdown();
+        setInterval(updateCountdown, 1000);
+
+        // Download .ics calendar file
+        addCalBtn.addEventListener('click', () => {
+          const ics = [
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'PRODID:-//AyushWedsSaloni//Wedding//EN',
+            'BEGIN:VEVENT',
+            'DTSTART:20270129T093000Z',
+            'DTEND:20270129T163000Z',
+            'SUMMARY:Ayush & Saloni (Jini) — Shubh Vivah',
+            'LOCATION:' + VENUE_ADDRESS,
+            'DESCRIPTION:Reception 11:45 AM - 2:30 PM, Shubh Lagna (Pheras) at 3:00 PM (Sundown) at Rajmahal Resort, Ujjain. Maps: https://maps.app.goo.gl/2Y6AfX9F1vvho7gb6',
+            'END:VEVENT',
+            'END:VCALENDAR'
+          ].join('\r\n');
+          const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'Ayush-Weds-Saloni-29Jan2027.ics';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 2000);
+          showToast('Calendar invite downloaded! 📅');
+        });
+      }
+
+      // ---------- 4. TABBED VERTICAL TIMELINE (28 Thu & 29 Fri) ----------
+      function initFestivitiesTimeline() {
+        const dayTabsEl = document.getElementById('dayTabs');
+        const viewportEl = document.getElementById('timelineViewport');
+        const dotsEl = document.getElementById('tlDots');
+        const prevBtn = document.getElementById('tlPrev');
+        const nextBtn = document.getElementById('tlNext');
+        const navRow = document.getElementById('tlNavRow');
+        const swipeHint = document.getElementById('tlSwipeHint');
+        const viewAllBtn = document.getElementById('tlViewAllBtn');
+
+        const dividerSVG = '<svg class="tl-divider" viewBox="0 0 160 14" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'
+          + '<line x1="6" y1="7" x2="62" y2="7" stroke="#d4af37" stroke-width="1" stroke-linecap="round" opacity="0.7"/>'
+          + '<path d="M68 7 Q74 2 80 7 Q86 12 92 7 Q86 2 80 7 Q74 12 68 7 Z" stroke="#d4af37" stroke-width="1.1" fill="rgba(212,175,55,0.22)"/>'
+          + '<circle cx="80" cy="7" r="2.1" fill="#d4af37"/>'
+          + '<line x1="98" y1="7" x2="154" y2="7" stroke="#d4af37" stroke-width="1" stroke-linecap="round" opacity="0.7"/>'
+          + '</svg>';
+
+        let activeDay = 0; // Starts chronologically on Day 1 (28 Thu)
+        let showAll = false;
+
+        const tabBtns = FESTIVAL_DAYS.map((day, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'day-tab';
+          btn.id = 'tab-' + day.id;
+          btn.setAttribute('role', 'tab');
+          btn.setAttribute('aria-controls', 'panel-' + day.id);
+          btn.innerHTML = day.tabDate + '<span class="day-tab-sub">' + day.events.length + ' events</span>';
+          btn.addEventListener('click', () => {
+            showAll = false;
+            activeDay = idx;
+            render();
+          });
+          btn.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              showAll = false;
+              const delta = e.key === 'ArrowRight' ? 1 : -1;
+              activeDay = (activeDay + delta + FESTIVAL_DAYS.length) % FESTIVAL_DAYS.length;
+              render();
+              tabBtns[activeDay].focus();
+            }
+          });
+          dayTabsEl.appendChild(btn);
+          return btn;
+        });
+
+        const dotEls = FESTIVAL_DAYS.map((_, idx) => {
+          const d = document.createElement('button');
+          d.type = 'button';
+          d.setAttribute('aria-label', 'Show ' + FESTIVAL_DAYS[idx].tabDate);
+          d.className = 'h-2 rounded-full transition-all duration-300';
+          d.addEventListener('click', () => {
+            showAll = false;
+            activeDay = idx;
+            render();
+          });
+          dotsEl.appendChild(d);
+          return d;
+        });
+
+        function buildDayCardHTML(day) {
+          const itemsHTML = day.events.map((ev) => {
+            const inner = '<div class="tl-time">' + ev.time + '</div>'
+              + '<div class="font-serif tl-name">' + ev.name + '</div>'
+              + '<div class="tl-place">' + ev.place + '</div>'
+              + '<div class="tl-pills">'
+              + '<span class="dress-pill"><span class="dress-swatch" style="background:' + ev.swatch + ';"></span><span>' + ev.dressLabel + '</span></span>'
+              + (ev.jumpTo ? '<span class="tl-jump-chip">Details ↓</span>' : '')
+              + '</div>';
+            return '<li class="tl-item' + (ev.jumpTo ? ' is-bridge' : '') + '">'
+              + '<div class="tl-node">' + getFunctionIcon(ev.theme) + '</div>'
+              + '<div class="tl-body">'
+              + (ev.jumpTo ? '<a class="tl-body-link" href="' + ev.jumpTo + '" data-jump="' + ev.jumpTo + '">' + inner + '</a>' : inner)
+              + '</div></li>';
+          }).join('');
+
+          return '<div class="timeline-card" id="panel-' + day.id + '" role="tabpanel" aria-labelledby="tab-' + day.id + '">'
+            + '<div class="tl-day-header">'
+            + '<div class="font-serif tl-day-title">' + day.fullDate + ' — ' + day.dayLabel + '</div>'
+            + '<div class="tl-day-badge">' + day.tagline + '</div>'
+            + dividerSVG
+            + '</div>'
+            + '<ul class="tl-list">' + itemsHTML + '</ul>'
+            + '</div>';
+        }
+
+        function wireJumpLinks() {
+          viewportEl.querySelectorAll('[data-jump]').forEach((link) => {
+            link.addEventListener('click', (e) => {
+              const targetSel = link.getAttribute('data-jump');
+              const targetEl = document.querySelector(targetSel);
+              if (!targetEl) return;
+              e.preventDefault();
+              targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              setTimeout(() => {
+                targetEl.classList.remove('highlight-pulse');
+                void targetEl.offsetWidth;
+                targetEl.classList.add('highlight-pulse');
+              }, 420);
+            });
+          });
+        }
+
+        function render() {
+          tabBtns.forEach((b, i) => {
+            const isActive = !showAll && i === activeDay;
+            b.classList.toggle('active', isActive);
+            b.setAttribute('aria-selected', String(isActive));
+            b.setAttribute('tabindex', (isActive || (showAll && i === 0)) ? '0' : '-1');
+          });
+          dotEls.forEach((d, i) => {
+            const isActive = !showAll && i === activeDay;
+            d.className = 'h-2 rounded-full transition-all duration-300 ' + (isActive ? 'w-5 bg-wine' : 'w-2 bg-wine/25');
+          });
+
+          if (showAll) {
+            viewportEl.innerHTML = FESTIVAL_DAYS.map(buildDayCardHTML).join('');
+            navRow.style.display = 'none';
+            swipeHint.style.display = 'none';
+            viewAllBtn.textContent = 'Back to day tabs';
+          } else {
+            viewportEl.innerHTML = buildDayCardHTML(FESTIVAL_DAYS[activeDay]);
+            navRow.style.display = 'flex';
+            swipeHint.style.display = 'block';
+            viewAllBtn.textContent = 'View both days';
+          }
+          wireJumpLinks();
+        }
+
+        const stepDay = (dir) => {
+          showAll = false;
+          activeDay = (activeDay + dir + FESTIVAL_DAYS.length) % FESTIVAL_DAYS.length;
+          render();
+        };
+
+        prevBtn.addEventListener('click', () => stepDay(-1));
+        nextBtn.addEventListener('click', () => stepDay(1));
+        viewAllBtn.addEventListener('click', () => {
+          showAll = !showAll;
+          render();
+        });
+
+        let sx = 0;
+        let sy = 0;
+        viewportEl.addEventListener('touchstart', (e) => {
+          if (showAll) return;
+          sx = e.touches[0].clientX;
+          sy = e.touches[0].clientY;
+        }, { passive: true });
+        viewportEl.addEventListener('touchend', (e) => {
+          if (showAll) return;
+          const dx = e.changedTouches[0].clientX - sx;
+          const dy = e.changedTouches[0].clientY - sy;
+          if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+            stepDay(dx < 0 ? 1 : -1);
+          }
+        }, { passive: true });
+
+        render();
+      }
+
+      // ---------- 5. OUR STORY 3D PHOTO CAROUSEL ----------
+      function initStoryCarousel() {
+        const track = document.getElementById('storyTrack');
+        const viewport = document.getElementById('storyCarousel');
+        const dotsEl = document.getElementById('storyDots');
+        const prevBtn = document.getElementById('storyPrev');
+        const nextBtn = document.getElementById('storyNext');
+
+        let active = 0;
+        storyImgEls = [];
+
+        const cards = COUPLE_PHOTOS.map((item, idx) => {
+          const card = document.createElement('div');
+          card.className = 'c3d-card';
+
+          const img = document.createElement('img');
+          img.className = 'w-full h-full object-cover object-top block';
+          img.alt = 'Ayush and Saloni — Photo ' + (idx + 1);
+          img.src = getPhotoDisplayUrl(idx);
+          img.onerror = () => {
+            if (img.src !== assetCache.fallbackPhotos[idx]) {
+              img.src = assetCache.fallbackPhotos[idx];
+            }
+          };
+          storyImgEls.push(img);
+
+          const caption = document.createElement('div');
+          caption.className = 'absolute inset-x-0 bottom-0 pt-10 pb-4 px-4 bg-gradient-to-t from-wineDark/90 via-wineDark/55 to-transparent text-center';
+          caption.innerHTML = '<p class="text-[12.5px] font-medium text-ivory leading-snug">' + item.caption + '</p>';
+
+          const frost = document.createElement('div');
+          frost.className = 'neighbor-frost';
+
+          card.appendChild(img);
+          card.appendChild(caption);
+          card.appendChild(frost);
+          card.addEventListener('click', () => {
+            if (active !== idx) {
+              active = idx;
+              update();
+            }
+          });
+          track.appendChild(card);
+          return card;
+        });
+
+        const dots = COUPLE_PHOTOS.map((_, idx) => {
+          const d = document.createElement('button');
+          d.type = 'button';
+          d.setAttribute('aria-label', 'View photo ' + (idx + 1));
+          d.className = 'h-2 rounded-full transition-all duration-300';
+          d.addEventListener('click', () => {
+            active = idx;
+            update();
+          });
+          dotsEl.appendChild(d);
+          return d;
+        });
+
+        function update() {
+          const n = cards.length;
+          cards.forEach((card, i) => {
+            let diff = i - active;
+            if (diff > n / 2) diff -= n;
+            if (diff < -n / 2) diff += n;
+
+            card.classList.toggle('is-neighbor', diff !== 0);
+            if (diff === 0) {
+              card.style.transform = 'translate3d(0, 0, 0) scale(1) rotateY(0deg)';
+              card.style.opacity = '1';
+              card.style.zIndex = '5';
+              card.style.pointerEvents = 'auto';
+            } else if (diff === -1) {
+              card.style.transform = 'translate3d(-66%, 0, -120px) scale(0.84) rotateY(16deg)';
+              card.style.opacity = '0.58';
+              card.style.zIndex = '3';
+              card.style.pointerEvents = 'auto';
+            } else if (diff === 1) {
+              card.style.transform = 'translate3d(66%, 0, -120px) scale(0.84) rotateY(-16deg)';
+              card.style.opacity = '0.58';
+              card.style.zIndex = '3';
+              card.style.pointerEvents = 'auto';
+            } else {
+              card.style.transform = 'translate3d(' + (diff < 0 ? '-115%' : '115%') + ', 0, -220px) scale(0.72)';
+              card.style.opacity = '0';
+              card.style.zIndex = '1';
+              card.style.pointerEvents = 'none';
+            }
+          });
+          dots.forEach((d, i) => {
+            d.className = 'h-2 rounded-full transition-all duration-300 ' + (i === active ? 'w-5 bg-wine' : 'w-2 bg-wine/25');
+          });
+        }
+
+        const go = (dir) => {
+          active = (active + dir + cards.length) % cards.length;
+          update();
+        };
+        prevBtn.addEventListener('click', () => go(-1));
+        nextBtn.addEventListener('click', () => go(1));
+
+        let sx = 0;
+        let sy = 0;
+        viewport.addEventListener('touchstart', (e) => {
+          sx = e.touches[0].clientX;
+          sy = e.touches[0].clientY;
+        }, { passive: true });
+        viewport.addEventListener('touchend', (e) => {
+          const dx = e.changedTouches[0].clientX - sx;
+          const dy = e.changedTouches[0].clientY - sy;
+          if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy)) {
+            go(dx < 0 ? 1 : -1);
+          }
+        }, { passive: true });
+
+        update();
+      }
+
+      // ---------- COPY ADDRESS (IFRAME-SAFE execCommand) ----------
+      function initCopyAddress() {
+        const btn = document.getElementById('copyAddrBtn');
+        if (!btn) return;
+        btn.addEventListener('click', () => {
+          const ta = document.createElement('textarea');
+          ta.value = VENUE_ADDRESS;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          try {
+            document.execCommand('copy');
+            showToast('Address copied! 📋');
+          } catch (e) {
+            showToast('Could not copy — please tap Get Directions');
+          }
+          document.body.removeChild(ta);
+        });
+      }
+
+      // ---------- PARALLAX, MARIGOLDS & OFF-SCREEN ANIMATION PAUSE ----------
+      function initScrollEffects() {
+        const rTL = document.getElementById('roseTL');
+        const rTR = document.getElementById('roseTR');
+        const rBL = document.getElementById('roseBL');
+        const rBR = document.getElementById('roseBR');
+        const strands = Array.from(document.querySelectorAll('.marigold-strand'));
+        let lastY = window.scrollY || 0;
+        let ticking = false;
+
+        window.addEventListener('scroll', () => {
+          if (ticking) return;
+          ticking = true;
+          requestAnimationFrame(() => {
+            const y = window.scrollY || 0;
+            const delta = Math.max(-16, Math.min(16, (y - lastY) * 0.55));
+            lastY = y;
+            const sway = Math.sin(y * 0.008) * 5;
+            rTL.style.transform = 'translate3d(0, ' + ((y * 0.03) % 20) + 'px, 0) rotate(' + sway + 'deg)';
+            rTR.style.transform = 'translate3d(0, ' + ((y * 0.035) % 20) + 'px, 0) rotate(' + (-sway) + 'deg)';
+            rBL.style.transform = 'translate3d(0, ' + (-((y * 0.025) % 18)) + 'px, 0) rotate(' + (-sway) + 'deg)';
+            rBR.style.transform = 'translate3d(0, ' + (-((y * 0.03) % 18)) + 'px, 0) rotate(' + sway + 'deg)';
+            strands.forEach((s, idx) => {
+              s.style.transform = 'rotate(' + (delta * (idx % 2 ? 0.55 : -0.55)) + 'deg)';
+            });
+            ticking = false;
+          });
+        }, { passive: true });
+
+        // Reveal sections & pause animations outside viewport for battery-saver smoothness
+        if ('IntersectionObserver' in window) {
+          const revealObs = new IntersectionObserver((entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting) entry.target.classList.add('in-view');
+            });
+          }, { threshold: 0.14 });
+          document.querySelectorAll('.reveal-el').forEach((el) => revealObs.observe(el));
+
+          const animObs = new IntersectionObserver((entries) => {
+            entries.forEach((entry) => {
+              entry.target.classList.toggle('paused-anim', !entry.isIntersecting);
+            });
+          }, { threshold: 0.01 });
+          document.querySelectorAll('.anim-watch').forEach((el) => animObs.observe(el));
+        } else {
+          document.querySelectorAll('.reveal-el').forEach((el) => el.classList.add('in-view'));
+        }
+      }
+
+      // ---------- BOOK OPENING INTERACTION ----------
+      function initBookOverlay() {
+        const overlay = document.getElementById('bookOverlay');
+        const stage = document.getElementById('bookStage');
+        const tapBtn = document.getElementById('bookTapBtn');
+        const rosesBack = [document.getElementById('bookRoseBack1'), document.getElementById('bookRoseBack2')];
+        const rosesFront = [document.getElementById('bookRoseFront1'), document.getElementById('bookRoseFront2')];
+
+        // Gentle parallax on book roses
+        const moveRoses = (clientX, clientY) => {
+          if (isBookOpened) return;
+          const nx = (clientX / Math.max(1, window.innerWidth) - 0.5);
+          const ny = (clientY / Math.max(1, window.innerHeight) - 0.5);
+          rosesBack.forEach((r, i) => {
+            const mult = i === 0 ? 12 : -12;
+            r.style.transform = 'translate3d(' + (nx * mult) + 'px, ' + (ny * mult) + 'px, 0)';
+          });
+          rosesFront.forEach((r, i) => {
+            const mult = i === 0 ? -20 : 20;
+            r.style.transform = 'translate3d(' + (nx * mult) + 'px, ' + (ny * mult) + 'px, 0)';
+          });
+        };
+        overlay.addEventListener('mousemove', (e) => moveRoses(e.clientX, e.clientY), { passive: true });
+        overlay.addEventListener('touchmove', (e) => {
+          if (e.touches && e.touches[0]) moveRoses(e.touches[0].clientX, e.touches[0].clientY);
+        }, { passive: true });
+
+        function openBook() {
+          if (isBookOpened) return;
+          isBookOpened = true;
+          stage.classList.add('opening');
+          spawnPetals(38, false);
+          startMusic();
+
+          setTimeout(() => {
+            overlay.classList.add('opened');
+            document.body.classList.remove('locked');
+            document.getElementById('marigoldBar').classList.add('visible');
+            document.getElementById('musicBtn').classList.add('visible');
+            if (!EXPORT_DEPLOYED_MODE) {
+              document.getElementById('mediaBtn').classList.add('visible');
+            }
+            document.querySelectorAll('.ambient-rose').forEach((r) => r.classList.add('visible'));
+            typeTextLetters(document.getElementById('groomNameTyped'), 'Ayush', 160);
+            typeTextLetters(document.getElementById('brideNameTyped'), 'Saloni (Jini)', 700);
+          }, 840);
+
+          setTimeout(() => {
+            overlay.style.display = 'none';
+          }, 1800);
+        }
+
+        stage.addEventListener('click', openBook);
+        tapBtn.addEventListener('click', openBook);
+        stage.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            openBook();
+          }
+        });
+      }
+
+      // ---------- BOOTSTRAP APPLICATION ----------
+      async function boot() {
+        resizePetalCanvas();
+        window.addEventListener('resize', resizePetalCanvas, { passive: true });
+
+        const loaderBar = document.getElementById('loaderBar');
+        const loaderWrap = document.getElementById('bookLoader');
+        const tapPrompt = document.getElementById('bookTapPrompt');
+
+        // 1. Render Ganesh ji emblems
+        document.getElementById('bookCoverGanesh').innerHTML = getGaneshSVG('#f1dc97');
+        document.getElementById('bookInnerGanesh').innerHTML = getGaneshSVG('#d4af37');
+        document.getElementById('heroGanesh').innerHTML = getGaneshSVG('#b88922');
+        document.getElementById('scrollGanesh').innerHTML = getGaneshSVG('#b88922');
+        document.getElementById('closingGanesh').innerHTML = getGaneshSVG('#b88922');
+
+        // 2. Render 3D roses, marigolds & fallback cards once
+        assetCache.roseSharp = createRoseDataURL(180, false);
+        assetCache.roseSoft = createRoseDataURL(180, true);
+        assetCache.marigoldLong = createMarigoldStrandURL(4);
+        assetCache.marigoldShort = createMarigoldStrandURL(3);
+        assetCache.fallbackPhotos = COUPLE_PHOTOS.map((_, i) => createFallbackPhotoURL(i));
+
+        document.getElementById('bookRoseBack1').src = assetCache.roseSoft;
+        document.getElementById('bookRoseBack2').src = assetCache.roseSoft;
+        document.getElementById('bookRoseFront1').src = assetCache.roseSoft;
+        document.getElementById('bookRoseFront2').src = assetCache.roseSoft;
+
+        ['roseTL', 'roseTR', 'roseBL', 'roseBR'].forEach((id) => {
+          const img = document.querySelector('#' + id + ' img');
+          if (img) img.src = assetCache.roseSharp;
+        });
+        ['scrollRose1', 'scrollRose2', 'recRose1', 'recRose2'].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.src = assetCache.roseSharp;
+        });
+
+        const marigoldBar = document.getElementById('marigoldBar');
+        for (let i = 0; i < 7; i++) {
+          const m = document.createElement('img');
+          m.alt = '';
+          m.className = 'marigold-strand';
+          m.src = i % 2 === 0 ? assetCache.marigoldLong : assetCache.marigoldShort;
+          // Leave center gap open so hanging flowers never cover the Ganesh ji medallion
+          if (i === 3) {
+            m.style.visibility = 'hidden';
+          }
+          marigoldBar.appendChild(m);
+        }
+
+        if (loaderBar) loaderBar.style.width = '55%';
+
+        // 3. Load any saved user photos/MP3 and hero tuning from local storage
+        await loadSavedMediaDB();
+        if (!EXPORT_DEPLOYED_MODE) {
+          try {
+            const sb = localStorage.getItem('heroBlurLevel');
+            const so = localStorage.getItem('heroPhotoOpacity');
+            if (sb !== null && !isNaN(parseInt(sb, 10))) heroBlurLevel = Math.max(0, Math.min(10, parseInt(sb, 10)));
+            if (so !== null && !isNaN(parseFloat(so))) heroPhotoOpacity = Math.max(0.35, Math.min(1, parseFloat(so)));
+          } catch (e) {}
+        }
+        if (loaderBar) loaderBar.style.width = '82%';
+
+        // 4. Initialize all interactive sections
+        renderHeroBlurredPhoto(getPhotoDisplayUrl(heroPhotoIndex));
+        initSaveTheDate();
+        initFestivitiesTimeline();
+        initStoryCarousel();
+        initMediaPicker();
+        initCopyAddress();
+        initScrollEffects();
+        initBookOverlay();
+
+        document.getElementById('musicBtn').addEventListener('click', toggleMusic);
+
+        // Hide top-right ZIP button in deployed guest mode
+        if (EXPORT_DEPLOYED_MODE) {
+          const qBtn = document.getElementById('quickZipBtn');
+          if (qBtn) qBtn.style.display = 'none';
+        }
+
+        // Wait briefly for fonts + initial preload with safe timeout cap
+        const fontWait = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
+        const capWait = new Promise((res) => setTimeout(res, 1500));
+        await Promise.race([fontWait, capWait]);
+
+        if (loaderBar) loaderBar.style.width = '100%';
+        setTimeout(() => {
+          if (loaderWrap) loaderWrap.classList.add('hidden');
+          if (tapPrompt) tapPrompt.classList.remove('hidden');
+        }, 260);
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+      } else {
+        boot();
+      }
+    })();
+  </script></body></html>
